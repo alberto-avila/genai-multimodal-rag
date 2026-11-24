@@ -1,0 +1,17 @@
+pandas
+numpy
+matplotlib
+pyarrow
+tqdm
+requests
+pillow
+python-dotenv
+torch
+transformers
+qdrant-client>=1.10
+langchain
+langchain-core
+langchain-mistralai
+langsmith
+streamlit
+kagglehub
