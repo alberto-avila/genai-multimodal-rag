@@ -1,6 +1,6 @@
 # Multimodal Conversational AI for E-commerce
 
-A chatbot that answers product questions from **text or images**. It uses Retrieval-Augmented Generation (RAG): CLIP finds the matching products, and Mixtral writes the answer from their descriptions.
+A chatbot that answers product questions from **text or images**. It uses Retrieval-Augmented Generation (RAG): CLIP finds the matching products, and Mistral Small writes the answer from their descriptions.
 
 Final project for *Generative AI Principles* (University of Chicago), Course Project II.
 
@@ -10,15 +10,15 @@ Final project for *Generative AI Principles* (University of Chicago), Course Pro
                     ┌──────────────────────────┐
  Text question ───► │  CLIP text encoder       │──┐
                     └──────────────────────────┘  │   ┌──────────────┐   top-k products   ┌───────────────────┐
-                                                  ├──►│  Qdrant      │──────────────────► │ Mixtral (Mistral  │──► Answer
-                    ┌──────────────────────────┐  │   │  text+image  │  (description,     │ API) via LangChain│    + product images
+                                                  ├──►│  Qdrant      │──────────────────► │ Mistral Small 3   │──► Answer
+                    ┌──────────────────────────┐  │   │  text+image  │  (description,     │ via LangChain     │    + product images
  Uploaded image ──► │  CLIP image encoder      │──┘   │  vectors     │   price, image)    └───────────────────┘
                     └──────────────────────────┘      └──────────────┘
 ```
 
 - **CLIP** (`openai/clip-vit-base-patch32`) turns product text and images into vectors in a shared space, so a text query can find images and the other way around.
 - **Qdrant** (local mode, no Docker needed) stores one record per product with two vectors, `text` and `image`, plus its metadata.
-- **Mixtral** reads only text. For image questions, CLIP identifies the product, and Mixtral answers from the description of the retrieved product.
+- **Mistral Small 3** (`mistral-small-latest`, open weights under Apache 2.0) reads only text. For image questions, CLIP identifies the product, and the LLM answers from the description of the retrieved product. The brief suggests Mixtral, but Mistral no longer serves Mixtral through its API, so Mistral Small 3 replaces it.
 - **LangChain + LangSmith** run the pipeline and record every step (the search, the prompt, the model output) so each run can be inspected.
 
 ## Dataset
@@ -57,7 +57,7 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 | 2. Embeddings | CLIP text and image embeddings |
 | 3. Vector DB | Qdrant collection, search by text and by image |
 | 4. Retrieval evaluation | Recall@1, @5 and @10 for text→text, text→image, image→image and image→text |
-| 5. RAG chain | LangChain + Mixtral, text and image queries |
+| 5. RAG chain | LangChain + Mistral Small, text and image queries |
 | 6. Prompt experiments | Zero-shot vs. few-shot comparison |
 | 7. Response evaluation | LLM-as-judge scores for relevance and faithfulness |
 
@@ -76,4 +76,4 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 
 ## Tech stack
 
-Python · PyTorch · Hugging Face Transformers (CLIP) · Qdrant · LangChain · LangSmith · Mistral API (Mixtral) · Streamlit · kagglehub
+Python · PyTorch · Hugging Face Transformers (CLIP) · Qdrant · LangChain · LangSmith · Mistral API (Mistral Small 3) · Streamlit · kagglehub
