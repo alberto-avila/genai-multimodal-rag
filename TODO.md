@@ -95,13 +95,21 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [ ] "Similar products" (nearest neighbors on the image vector).
 - [ ] "Frequently paired with" from category or co-occurrence data.
 
+### 11. Voice input and output (speech-to-text and text-to-speech)
+- [ ] **Speech-to-text:** record a question in the Streamlit app with `st.audio_input` and transcribe it with an open-weight model: Voxtral (Mistral API, same key as the LLM) or Whisper (`faster-whisper`, runs locally).
+- [ ] Send the transcript to the agent (item 7) like a typed question, and show it in the chat so the user can see what was heard.
+- [ ] **Text-to-speech:** read answers aloud with an open-source voice model (Kokoro-82M or Piper, both run locally on CPU) and play them with `st.audio`. Add a sidebar toggle to turn voice replies on and off.
+- [ ] Speak a short summary rather than the whole answer (skip product IDs, price tables, markdown).
+- [ ] Trace the transcription and speech steps in LangSmith (`speech_to_text`, `text_to_speech`).
+- [ ] Evaluate: word error rate on 10–20 recorded shopping questions (brand names and model numbers are the hard part), and the extra delay voice adds per turn.
+
 ## P3: Engineering and the report
 
-- [ ] **11. Reproducibility:** pin versions in `requirements.txt` (transformers 5 has already broken things once), add a `Makefile` or `scripts/build_index.py`, and add a small smoke test (index 50 products, run one query).
-- [ ] **12. Guardrails:** off-topic and prompt-injection handling (product descriptions are untrusted text placed in the prompt), and a fallback message when the API fails.
-- [ ] **13. Speed and cost tracking:** measure retrieval and LLM time, token cost per query from LangSmith, and embedding throughput on CPU vs GPU.
-- [ ] **14. Error analysis:** collect 10–20 failure cases (like the hoverboard result) and sort them into retrieval misses, CLIP truncation, wrong category, or hallucination. This makes strong report material.
-- [ ] **15. Report and README:** architecture diagram (updated for hybrid retrieval, the agent and MCP), dataset statistics before and after expansion, ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
+- [ ] **12. Reproducibility:** pin versions in `requirements.txt` (transformers 5 has already broken things once), add a `Makefile` or `scripts/build_index.py`, and add a small smoke test (index 50 products, run one query).
+- [ ] **13. Guardrails:** off-topic and prompt-injection handling (product descriptions are untrusted text placed in the prompt), and a fallback message when the API fails.
+- [ ] **14. Speed and cost tracking:** measure retrieval and LLM time, token cost per query from LangSmith, and embedding throughput on CPU vs GPU.
+- [ ] **15. Error analysis:** collect 10–20 failure cases (like the hoverboard result) and sort them into retrieval misses, CLIP truncation, wrong category, or hallucination. This makes strong report material.
+- [ ] **16. Report and README:** architecture diagram (updated for hybrid retrieval, the agent and MCP), dataset statistics before and after expansion, ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
 
 ## Suggested order
 
@@ -111,5 +119,5 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 4. Agentic routing (7), with its tools in `src/tools.py`
 5. Streamlit (4), running the agent
 6. MCP server (8), reusing the same tools
-7. Extensions (9–10) as time allows
-8. Report (15) throughout
+7. Extensions (9–11) as time allows
+8. Report (16) throughout
