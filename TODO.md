@@ -58,20 +58,38 @@ Needed before the app and the MCP server.
 - [ ] Ask for answers in a fixed format that cites products by name or ID, so faithfulness can be checked.
 - [ ] Compare zero-shot vs few-shot vs chain-of-thought, with judge scores, for the report.
 
+### 7. Agentic routing (must-have)
+Replace the fixed retrieve-then-generate chain with an agent that decides what to do on each turn.
+- [ ] Build it with LangGraph, or with a tool-calling loop on `ChatMistralAI.bind_tools` (Mistral Small supports function calling).
+- [ ] Tools (shared with the MCP server in item 8, so define them once in `src/tools.py`):
+  - `search_products(query, category?, min_price?, max_price?, brand?, k)`: hybrid search with filters
+  - `search_by_image(image, text_hint?)`: CLIP image search, optionally combined with text
+  - `get_product(uid)`: full details for one product
+  - `compare_products(uids[])`: side-by-side attributes
+  - `similar_products(uid)`: nearest neighbors
+- [ ] Router behavior to support:
+  - Off-topic or chit-chat → answer directly, no retrieval
+  - Vague request ("a gift for my dad") → ask a clarifying question
+  - Request with constraints ("headphones under $50") → search with filters
+  - Comparison or follow-up ("is the second one waterproof?") → use conversation state and earlier results
+  - Nothing relevant found → retry with a reworded query once, then say so honestly
+- [ ] Keep state across turns: chat history, last retrieved products, the uploaded image.
+- [ ] Cap tool calls per turn (for example 4) and return a fallback answer if the cap is hit.
+- [ ] Trace each node and tool call in LangSmith, following the existing `run_name` convention.
+- [ ] Evaluate: routing accuracy on a labeled set of about 30 queries (did it pick the right tool and filters?), and agent vs fixed chain on the judge scores from item 5.
+- [ ] The Streamlit app (item 4) runs the agent, not the fixed chain.
+
 ## P2: Extensions
 
-### 7. MCP server for the Amazon products (`mcp_server.py`, Python `mcp` SDK / FastMCP)
+### 8. MCP server for the Amazon products (`mcp_server.py`, Python `mcp` SDK / FastMCP)
 - [ ] Tools: `search_products(query, category?, max_price?, k)`, `search_by_image(image_path|url)`, `get_product(uid)`, `compare_products(uids[])`, `list_categories()`.
 - [ ] Resources: `product://{uid}` returning the full product text and image URL.
-- [ ] Reuse `src/vectordb.py` and `src/rag.py` rather than copying them.
+- [ ] Expose the same tools as the agent (item 7) from `src/tools.py` rather than copying them.
 - [ ] Demo: connect it to Claude Desktop or Claude Code and show an agent shopping the catalog. Optionally, the Streamlit app could call it too.
 - [ ] Note: embedded Qdrant allows only one process at a time. If the app and the MCP server run together, switch to Qdrant server mode (Docker) or route everything through one process.
 
-### 8. Vision-language model for image queries
+### 9. Vision-language model for image queries
 - [ ] Use Pixtral (available on the Mistral API) to caption the uploaded image, then run hybrid search on the caption plus the CLIP image vector. This helps when the exact product isn't in the catalog ("find me something similar to this").
-
-### 9. Agentic routing
-- [ ] A LangGraph or tool-calling agent decides between search, filter, compare and "ask a clarifying question" instead of a fixed retrieve-then-generate chain.
 
 ### 10. Recommendations
 - [ ] "Similar products" (nearest neighbors on the image vector).
@@ -83,14 +101,15 @@ Needed before the app and the MCP server.
 - [ ] **12. Guardrails:** off-topic and prompt-injection handling (product descriptions are untrusted text placed in the prompt), and a fallback message when the API fails.
 - [ ] **13. Speed and cost tracking:** measure retrieval and LLM time, token cost per query from LangSmith, and embedding throughput on CPU vs GPU.
 - [ ] **14. Error analysis:** collect 10–20 failure cases (like the hoverboard result) and sort them into retrieval misses, CLIP truncation, wrong category, or hallucination. This makes strong report material.
-- [ ] **15. Report and README:** architecture diagram (updated for hybrid and MCP), dataset statistics before and after expansion, ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
+- [ ] **15. Report and README:** architecture diagram (updated for hybrid retrieval, the agent and MCP), dataset statistics before and after expansion, ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
 
 ## Suggested order
 
 1. Expand the dataset (1) and refactor into `src/` (3)
 2. Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured
 3. Prompts (6)
-4. Streamlit (4)
-5. MCP server (7)
-6. Extensions (8–10) as time allows
-7. Report (15) throughout
+4. Agentic routing (7), with its tools in `src/tools.py`
+5. Streamlit (4), running the agent
+6. MCP server (8), reusing the same tools
+7. Extensions (9–10) as time allows
+8. Report (15) throughout
