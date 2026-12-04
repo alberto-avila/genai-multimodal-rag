@@ -14,7 +14,7 @@ cp .env.example .env        # MISTRAL_API_KEY, LANGCHAIN_API_KEY, KAGGLE_USERNAM
 jupyter nbconvert --to notebook --execute multimodal_rag.ipynb   # headless full run
 ```
 
-There are no tests or linters. Everything lives in `multimodal_rag.ipynb`.
+There are no tests or linters. The code lives in `src/`; `multimodal_rag.ipynb` imports it and runs each section (with `%autoreload 2`). Run from the project root: data paths are relative to it.
 
 ## Architecture
 
@@ -32,6 +32,7 @@ There are no tests or linters. Everything lives in `multimodal_rag.ipynb`.
 
 ## Conventions
 
-- Notebook sections are organized as a block of functions, then a single `# --- Run Section N ---` cell. Keep logic in functions so the sections can later be moved into `src/{config,data,embeddings,vectordb,rag,evaluate}.py` plus a Streamlit `app.py` (planned; see the README roadmap).
+- **Modules:** `config` (Config, cache key) → `data` (Section 1) → `embeddings` (Section 2, `load_models` returns CLIP, MiniLM and the reranker) → `vectordb` (Section 3: `ensure_collection`, filters, search, rerank) → `rag` (Section 5: prompts, chain) → `evaluate` (Sections 4, 6, 7). Each module imports only modules to its left, and `data` doesn't import torch.
+- New logic goes in `src/`, not in notebook cells. Each notebook section is an import cell, then a single `# --- Run Section N ---` cell that only calls functions and shows results. The Streamlit `app.py` and the agent/MCP tools (`src/tools.py`) are planned to import the same modules.
 - `data/`, `.env`, and `*.pdf` are git-ignored.
 - Recall@K uses self-supervised ground truth (a product's own title or image as the query). Same-image image→image recall is trivially ~1.0, so it isn't a meaningful metric.

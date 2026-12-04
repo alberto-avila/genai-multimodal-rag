@@ -33,8 +33,8 @@ Decision (2026-12-04): stay with the Amazon Product Dataset 2020 only (same as t
 
 ### 3. Refactor into `src/`
 Needed before the app and the MCP server.
-- [ ] Split into `src/{config,data,embeddings,vectordb,rag,evaluate}.py`.
-- [ ] The notebook should then just import and call these.
+- [x] Split into `src/{config,data,embeddings,vectordb,rag,evaluate}.py`.
+- [x] The notebook should then just import and call these.
 
 ### 4. Streamlit app (`app.py`)
 - [ ] Chat interface (`st.chat_message`) with text input and image upload.
