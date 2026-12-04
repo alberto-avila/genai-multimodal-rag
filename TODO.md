@@ -1,0 +1,96 @@
+# Project TODO
+
+## Current state (as of 2026-12-03)
+
+- **Two-thirds of the catalog is toys.** Of the 4,985 products, 3,339 (67%) are "Toys & Games", 421 have an "Unknown" category, and most other categories have fewer than 60 items. The raw Kaggle file only has about 10k rows, so a bigger sample won't fix this. A second data source is needed.
+- **Text search is weak.** In Section 3, the query "wireless bluetooth headphones" returns a hoverboard, landing gear and a necklace first. In Section 5, the bot answers "context does not contain information about a wireless bluetooth speaker." CLIP's text encoder is a poor choice for matching text to text.
+- **The products have more than one image.** The raw data has about 4 image URLs per product, but only one is used. A second image would make image→image Recall a real test.
+- **The evaluation is thin.** Section 4 (Recall) has no saved output. The few-shot prompt has only one example. Only 3 test questions exist. The LLM judge is the same model that writes the answers, so it grades its own work.
+
+## P0: Fix retrieval and data (everything else depends on these)
+
+### 1. Expand the dataset for more product variety
+- [ ] Add a second source:
+  - **Amazon Berkeley Objects (ABO):** about 147k products, several images per product, plenty of metadata.
+  - **Amazon Reviews 2023 (McAuley Lab) metadata:** 33 categories, with images, ratings and reviews.
+- [ ] Use stratified sampling by category, with a cap per category (for example 500 per category across 10–15 categories), so toys stop dominating.
+- [ ] Map both sources to one schema (`uid, title, brand, category, price, description, specs, image_urls[], rating, source`).
+- [ ] Fix the "Unknown" category: take it from the title, or classify it with CLIP zero-shot.
+- [ ] Keep all image URLs, not just the first, for evaluation (see item 5) and a gallery view in the UI.
+- [ ] Add a dataset version or hash to the cache key. Right now, changing `sample_size` or the cleaning logic silently reuses the old parquet.
+
+### 2. Implement hybrid RAG
+- [ ] Add a **dedicated text embedding model** (for example `BAAI/bge-small-en-v1.5` or `e5-base`) as a third named vector, `text_dense`. Keep CLIP for any search that crosses between text and images.
+- [ ] Add a **sparse/BM25 vector** in Qdrant (`SparseVectorParams`, or `fastembed` BM25/SPLADE) to catch exact matches on brands, model numbers and sizes.
+- [ ] Combine results with Qdrant's Query API (`prefetch` plus `FusionQuery(fusion=RRF)`). This works in local mode.
+- [ ] **Metadata filters:** have the LLM pull price, category and brand out of the question ("headphones under $50") and turn them into Qdrant `Filter`s.
+- [ ] **Reranker:** fetch the top ~30 and rerank with a cross-encoder (`bge-reranker-base`) before sending the top 5 to the LLM.
+- [ ] **Image + text queries:** a photo plus "but in red" should combine the image and text vectors, not ignore the text.
+- [ ] Ablation table (useful for the report): CLIP-only vs dense vs BM25 vs hybrid vs hybrid+rerank, measured by Recall@K.
+
+## P1: Required deliverables
+
+### 3. Refactor into `src/`
+Needed before the app and the MCP server.
+- [ ] Split into `src/{config,data,embeddings,vectordb,rag,evaluate}.py`.
+- [ ] The notebook should then just import and call these.
+
+### 4. Streamlit app (`app.py`)
+- [ ] Chat interface (`st.chat_message`) with text input and image upload.
+- [ ] Product cards showing the image, title, price, score and a link.
+- [ ] **Conversation memory** with query rewriting, so "is the second one waterproof?" works. Right now the chain is single-turn, but the brief calls for conversational AI.
+- [ ] Sidebar controls: zero-/few-shot, `top_k`, retrieval mode (CLIP / hybrid), category and price filters.
+- [ ] Cache the CLIP model and the Qdrant client with `@st.cache_resource`. Stream the LLM's output.
+- [ ] Show the LangSmith trace link or the retrieved context in an expander.
+- [ ] Optional: deploy on Streamlit Community Cloud or Hugging Face Spaces. Embedded Qdrant only works there if the data ships with the app; otherwise use Qdrant Cloud's free tier.
+
+### 5. A fuller evaluation
+- [ ] Run Section 4 and record the results.
+- [ ] **Fair image→image test:** query with a product's *second* image, plus augmented images (crops, color shifts).
+- [ ] **Realistic text queries:** have the LLM write natural shopper questions for about 200 products ("something to keep my coffee hot") and use those as queries instead of exact titles.
+- [ ] Add MRR and nDCG@10 next to Recall@K.
+- [ ] Grow the test set to 30–50 questions: product details, comparisons, image identification, filters, and **questions the catalog can't answer** (to check that the bot declines).
+- [ ] Use a **different judge model** (for example `mistral-large`), or check the judge against 20 answers graded by hand. There's a `.deepeval/` folder already; DeepEval or RAGAS would add faithfulness, answer relevancy and context precision metrics.
+- [ ] Upload the test set as a LangSmith dataset and run experiments there, so prompt and retrieval variants are compared side by side.
+
+### 6. Prompt engineering
+- [ ] Fill in the few-shot TODO: add comparison, image-identification and not-in-context examples.
+- [ ] Ask for answers in a fixed format that cites products by name or ID, so faithfulness can be checked.
+- [ ] Compare zero-shot vs few-shot vs chain-of-thought, with judge scores, for the report.
+
+## P2: Extensions
+
+### 7. MCP server for the Amazon products (`mcp_server.py`, Python `mcp` SDK / FastMCP)
+- [ ] Tools: `search_products(query, category?, max_price?, k)`, `search_by_image(image_path|url)`, `get_product(uid)`, `compare_products(uids[])`, `list_categories()`.
+- [ ] Resources: `product://{uid}` returning the full product text and image URL.
+- [ ] Reuse `src/vectordb.py` and `src/rag.py` rather than copying them.
+- [ ] Demo: connect it to Claude Desktop or Claude Code and show an agent shopping the catalog. Optionally, the Streamlit app could call it too.
+- [ ] Note: embedded Qdrant allows only one process at a time. If the app and the MCP server run together, switch to Qdrant server mode (Docker) or route everything through one process.
+
+### 8. Vision-language model for image queries
+- [ ] Use Pixtral (available on the Mistral API) to caption the uploaded image, then run hybrid search on the caption plus the CLIP image vector. This helps when the exact product isn't in the catalog ("find me something similar to this").
+
+### 9. Agentic routing
+- [ ] A LangGraph or tool-calling agent decides between search, filter, compare and "ask a clarifying question" instead of a fixed retrieve-then-generate chain.
+
+### 10. Recommendations
+- [ ] "Similar products" (nearest neighbors on the image vector).
+- [ ] "Frequently paired with" from category or co-occurrence data.
+
+## P3: Engineering and the report
+
+- [ ] **11. Reproducibility:** pin versions in `requirements.txt` (transformers 5 has already broken things once), add a `Makefile` or `scripts/build_index.py`, and add a small smoke test (index 50 products, run one query).
+- [ ] **12. Guardrails:** off-topic and prompt-injection handling (product descriptions are untrusted text placed in the prompt), and a fallback message when the API fails.
+- [ ] **13. Speed and cost tracking:** measure retrieval and LLM time, token cost per query from LangSmith, and embedding throughput on CPU vs GPU.
+- [ ] **14. Error analysis:** collect 10–20 failure cases (like the hoverboard result) and sort them into retrieval misses, CLIP truncation, wrong category, or hallucination. This makes strong report material.
+- [ ] **15. Report and README:** architecture diagram (updated for hybrid and MCP), dataset statistics before and after expansion, ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
+
+## Suggested order
+
+1. Expand the dataset (1) and refactor into `src/` (3)
+2. Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured
+3. Prompts (6)
+4. Streamlit (4)
+5. MCP server (7)
+6. Extensions (8–10) as time allows
+7. Report (15) throughout
