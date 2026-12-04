@@ -1,30 +1,31 @@
 # Project TODO
 
-## Current state (as of 2026-12-03)
+## Current state (as of 2026-12-04)
 
-- **Two-thirds of the catalog is toys.** Of the 4,985 products, 3,339 (67%) are "Toys & Games", 421 have an "Unknown" category, and most other categories have fewer than 60 items. The raw Kaggle file only has about 10k rows, so a bigger sample won't fix this. A second data source is needed.
-- **Text search is weak.** In Section 3, the query "wireless bluetooth headphones" returns a hoverboard, landing gear and a necklace first. In Section 5, the bot answers "context does not contain information about a wireless bluetooth speaker." CLIP's text encoder is a poor choice for matching text to text.
-- **The products have more than one image.** The raw data has about 4 image URLs per product, but only one is used. A second image would make image→image Recall a real test.
-- **The evaluation is thin.** Section 4 (Recall) has no saved output. The few-shot prompt has only one example. Only 3 test questions exist. The LLM judge is the same model that writes the answers, so it grades its own work.
+- **Two-thirds of the catalog is toys.** The whole 2020 file is now used: 9,975 products with valid images. 6,642 (67%) are "Toys & Games", 827 are "Uncategorized", and the next largest are Home & Kitchen (708), Clothing (626) and Sports (540). We decided to keep this one source.
+- **Text search uses a dedicated text model now.** Questions go to MiniLM (`text_dense`), then a cross-encoder reranker. Filtered queries work well ("princess costume for girls", Clothing, $20–50 returns five costumes). "Wireless bluetooth headphones" is still weak, because the catalog has almost no headphones: the best matches are kids' Bluetooth speakers and headphones.
+- **Recall (Section 4, 500 products):** title → `text_dense` R@1 0.942 / R@10 0.996. CLIP text → image R@1 0.348 / R@10 0.672, and image → text R@1 0.388 / R@10 0.710. CLIP text → text and image → image are trivially ~1.0, because the query is the indexed item itself.
+- **Image queries:** CLIP finds the right product (score 1.0), but the LLM sometimes describes a different product from the top 5 in its answer. The prompt should say that result [1] is the uploaded item.
+- **The products have more than one image.** `image_urls` keeps them all (3.4 per product on average), but only the first is downloaded. A second image would make image→image Recall a real test.
+- **The evaluation is thin.** The few-shot prompt has only one example. Only 3 test questions exist. The LLM judge is the same model that writes the answers, so it grades its own work.
 
 ## P0: Fix retrieval and data (everything else depends on these)
 
 ### 1. Expand the dataset for more product variety
-- [ ] Add a second source:
-  - **Amazon Berkeley Objects (ABO):** about 147k products, several images per product, plenty of metadata.
-  - **Amazon Reviews 2023 (McAuley Lab) metadata:** 33 categories, with images, ratings and reviews.
-- [ ] Use stratified sampling by category, with a cap per category (for example 500 per category across 10–15 categories), so toys stop dominating.
-- [ ] Map both sources to one schema (`uid, title, brand, category, price, description, specs, image_urls[], rating, source`).
-- [ ] Fix the "Unknown" category: take it from the title, or classify it with CLIP zero-shot.
-- [ ] Keep all image URLs, not just the first, for evaluation (see item 5) and a gallery view in the UI.
-- [ ] Add a dataset version or hash to the cache key. Right now, changing `sample_size` or the cleaning logic silently reuses the old parquet.
+Decision (2026-12-04): stay with the Amazon Product Dataset 2020 only (same as the Applied Gen AI project) and use the whole file instead of a 5k sample. Category balance stays the same: still about two-thirds toys.
+- [x] Use the whole file (`sample_size=None`, ~10k products).
+- [x] Reuse the cleaning from the Applied Gen AI project: price parsing (ranges → midpoint) with category-mean imputation, `main_category` / `category_path` split, `|` bullets → sentences. Also strip the "Make sure this fits…" boilerplate.
+- [x] Keep all image URLs (`image_urls`), not just the first, for evaluation (see item 5) and a gallery view in the UI.
+- [x] Add a dataset version / hash to the cache key (`cfg.cache_key`, bump `DATA_VERSION`).
+- [ ] Fix the "Uncategorized" category (830 products): take it from the title, or classify it with CLIP zero-shot.
+- [ ] ~~Add a second source (ABO / Amazon Reviews 2023), stratified sampling, unified schema~~: dropped for now.
 
 ### 2. Implement hybrid RAG
-- [ ] Add a **dedicated text embedding model** (for example `BAAI/bge-small-en-v1.5` or `e5-base`) as a third named vector, `text_dense`. Keep CLIP for any search that crosses between text and images.
+- [x] Add a **dedicated text embedding model** as a third named vector, `text_dense` (`all-MiniLM-L6-v2`, as in the Applied Gen AI project). Keep CLIP for any search that crosses between text and images. A stronger model (`bge-small-en-v1.5`) is an easy swap via `Config.text_model`.
 - [ ] Add a **sparse/BM25 vector** in Qdrant (`SparseVectorParams`, or `fastembed` BM25/SPLADE) to catch exact matches on brands, model numbers and sizes.
 - [ ] Combine results with Qdrant's Query API (`prefetch` plus `FusionQuery(fusion=RRF)`). This works in local mode.
-- [ ] **Metadata filters:** have the LLM pull price, category and brand out of the question ("headphones under $50") and turn them into Qdrant `Filter`s.
-- [ ] **Reranker:** fetch the top ~30 and rerank with a cross-encoder (`bge-reranker-base`) before sending the top 5 to the LLM.
+- [ ] **Metadata filters:** have the LLM pull price and category out of the question ("headphones under $50") and turn them into Qdrant `Filter`s. (`build_filter` for category/price is done; LLM extraction is not. The dataset has no brand.)
+- [x] **Reranker:** fetch the top 20 and rerank with a cross-encoder (`ms-marco-MiniLM-L-6-v2`) before sending the top 5 to the LLM. Try `bge-reranker-base` in the ablation.
 - [ ] **Image + text queries:** a photo plus "but in red" should combine the image and text vectors, not ignore the text.
 - [ ] Ablation table (useful for the report): CLIP-only vs dense vs BM25 vs hybrid vs hybrid+rerank, measured by Recall@K.
 

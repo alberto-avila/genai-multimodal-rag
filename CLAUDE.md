@@ -18,16 +18,17 @@ There are no tests or linters. Everything lives in `multimodal_rag.ipynb`.
 
 ## Architecture
 
-**Pipeline:** Kaggle CSV → clean/sample → product text + images → CLIP embeddings → Qdrant → LangChain RAG chain → Mistral Small 3 (Mistral API).
+**Pipeline:** Kaggle CSV (all ~10k rows) → clean → product text + images → CLIP + MiniLM embeddings → Qdrant → dense search + cross-encoder rerank (text) or CLIP search (image) → LangChain RAG chain → Mistral Small 3 (Mistral API).
 
 - **The LLM is text-only.** Image queries are handled entirely by CLIP retrieval (`search_by_image`); the LLM answers from the retrieved products' `product_text`. Don't pass images to the LLM.
-- **Each product has two text fields:** `product_text` (long, stored in the Qdrant payload as LLM context) and `clip_text` (short, because CLIP truncates at 77 tokens).
-- **Qdrant runs in embedded/local mode** (`QdrantClient(path=data/qdrant)`). Each product is one point with two *named vectors*, `text` and `image`; searches choose one with `using=`. Point IDs are DataFrame row indices; `Uniq Id` (in the payload) is the product key used in evaluation.
+- **Each product has three text fields:** `product_text` (stored in the Qdrant payload as LLM context), `embedding_text` (title + category path + descriptions, for the MiniLM text vector), and `clip_text` (short, because CLIP truncates at 77 tokens).
+- **Qdrant runs in embedded/local mode** (`QdrantClient(path=data/qdrant)`). Each product is one point with three *named vectors*: `text` and `image` (CLIP, 512-dim) and `text_dense` (`all-MiniLM-L6-v2`, 384-dim); searches choose one with `using=`. Text questions go through `search_products` (dense top 20, then `ms-marco-MiniLM-L-6-v2` cross-encoder rerank to `top_k`); `build_filter` adds `main_category` and `price` filters. Point IDs are DataFrame row indices; `Uniq Id` (in the payload) is the product key used in evaluation.
 - **transformers 5:** `get_text_features`/`get_image_features` return a ModelOutput rather than a tensor. `_to_tensor()` extracts `pooler_output` (the projected embedding).
-- **CLIP embeddings are L2-normalized**, and the collection uses cosine distance.
-- **Caching:** every expensive stage checks disk first (`ensure_dataset`, `prepare_products`, `get_embeddings`, the Qdrant count check in Section 3, and per-file image downloads). Setting `Config.force_rebuild = True` bypasses all caches. Changing `sample_size` or the cleaning logic does **not** invalidate `data/products_clean.parquet` automatically, so delete that file or force a rebuild.
+- **All embeddings are L2-normalized**, and every vector uses cosine distance.
+- **Data quirks:** `Brand Name` is 100% empty, so there is no brand field. Prices are parsed by `clean_price` (ranges → midpoint) and missing ones are imputed from category means; `price_imputed` flags them, and `product_text` shows them as "unknown". Missing categories are `Uncategorized`. `image_urls` keeps every image URL; only the first is downloaded and embedded.
+- **Caching:** every expensive stage checks disk first (`ensure_dataset`, `prepare_products`, `get_embeddings`, the Qdrant count check in Section 3, and per-file image downloads). Setting `Config.force_rebuild = True` bypasses all caches. Cached files and the Qdrant collection name carry `cfg.cache_key`, a hash of `DATA_VERSION`, `sample_size`, `seed` and the two embedding model names. **Bump `DATA_VERSION` when you change cleaning or text-building logic**; otherwise the old cache is reused.
 - **Config:** all tunables live in the `Config` dataclass (Section 0). The LLM is `mistral-small-latest` (open-weight). Mixtral is no longer served by the Mistral API.
-- **LangSmith tracing** is enabled via environment variables. Chain steps are named with `.with_config(run_name=...)` (`clip_qdrant_retriever`, `mixtral_generate`, `multimodal_rag_{mode}`); keep that naming when adding steps.
+- **LangSmith tracing** is enabled via environment variables. Chain steps are named with `.with_config(run_name=...)` (`qdrant_retriever`, `mixtral_generate`, `multimodal_rag_{mode}`); keep that naming when adding steps.
 
 ## Conventions
 

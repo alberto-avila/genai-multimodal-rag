@@ -8,6 +8,7 @@ pillow
 python-dotenv
 torch
 transformers
+sentence-transformers
 qdrant-client>=1.10
 langchain
 langchain-core
