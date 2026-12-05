@@ -41,13 +41,17 @@ Needed before the app and the MCP server.
 - [x] The notebook should then just import and call these.
 
 ### 4. Streamlit app (`app.py`)
-- [ ] Chat interface (`st.chat_message`) with text input and image upload.
-- [ ] Product cards showing the image, title, price, score and a link.
-- [ ] **Conversation memory** with query rewriting, so "is the second one waterproof?" works. Right now the chain is single-turn, but the brief calls for conversational AI.
-- [ ] Sidebar controls: zero-/few-shot, `top_k`, retrieval mode (`Retriever` modes: clip / dense / bm25 / hybrid, rerank on/off), category and price filters (overriding the LLM-extracted ones).
-- [ ] Cache `load_models(cfg)`, the Qdrant client and the `Retriever` with `@st.cache_resource`. Stream the LLM's output.
-- [ ] Show the filters the LLM extracted, so the user can see why results were narrowed.
-- [ ] Show the LangSmith trace link or the retrieved context in an expander.
+- [x] Chat interface (`st.chat_message`) with text input and image upload (`st.chat_input(accept_file=True)`).
+- [x] Product cards showing the image, title, price, score (fixed chain; the agent's cards are numbered for follow-ups) and a link.
+- [x] **Conversation memory:** handled by the agent's state (it resolves "the second one" to a uid). The fixed chain stays single-turn.
+- [x] Sidebar controls: agent or fixed chain, retrieval mode and rerank (both), and for the chain zero-/few-shot, `top_k`, and category and price filters (overriding the LLM-extracted ones).
+- [x] Cache `load_models(cfg)`, the Qdrant client and the `Retriever` with `@st.cache_resource`. Stream the LLM's output (`ShoppingAgent.stream`, `chain.stream`).
+- [x] Show the filters: the chain's extracted filters as a caption; the agent's appear in each tool-call step.
+- [x] Show the retrieved context in an expander, and the agent's tool calls as a step timeline.
+- [x] Photos of products the catalog doesn't carry (found testing the app with a character plush): the bot called the nearest look-alike "the product in the photo". `is_exact_match` (`src/vectordb.py`) now flags a match only when the top CLIP score is ≥ 0.85 and beats the runner-up by ≥ 0.03 (calibrated on the 214 second-image queries: 90% precision, about half of real matches caught). Otherwise the agent and the chain say they couldn't find that exact product and present the results as similar ones.
+- [ ] Evaluate that wording on a small set of out-of-catalog photos, and add them to the image questions in item 5. Pixtral captions (item 9) would let the bot also say *what* the photo shows.
+- [ ] Show the LangSmith trace link per answer (`langchain_core.tracers.context.collect_runs`).
+- [ ] Thumbs up/down feedback per answer (`st.feedback`), logged to LangSmith.
 - [ ] Optional: deploy on Streamlit Community Cloud or Hugging Face Spaces. Embedded Qdrant only works there if the data ships with the app; otherwise use Qdrant Cloud's free tier.
 
 ### 5. A fuller evaluation
@@ -92,8 +96,9 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [ ] Routing varies between runs (30–32/32): run it 3–5 times and report the mean and range, or set temperature 0 for the agent.
 - [ ] The agent misses `category` when the shopper names a department ("Office products…", "Baby products…"): add a worked example to the prompt or a dedicated department-detection step.
 - [ ] Write a held-out routing/judge set (questions not used while writing the prompt) to get unbiased numbers for the report.
-- [ ] Stream the agent's answer (LangGraph `stream_mode="messages"`) for the Streamlit app.
-- [ ] The Streamlit app (item 4) runs the agent, not the fixed chain.
+- [x] Stream the agent's answer (`ShoppingAgent.stream`, LangGraph `stream_mode=["messages", "updates"]`).
+- [x] The Streamlit app (item 4) runs the agent, not the fixed chain.
+- [x] Follow-up numbering bug, found while building the app: the LLM re-sorted search results in its answer (e.g. by price), so "compare the first two" referred to different products than the ones the shopper saw. A prompt rule now keeps the tool's order. Routing is unchanged at 31/32.
 
 ## P2: Extensions
 
@@ -133,7 +138,7 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 2. ~~Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured~~ (done; follow-ups remain)
 3. **Next:** make the judge stricter (item 5), then prompts (6), so prompt changes are measurable
 4. ~~Agentic routing (7), with its tools in `src/tools.py`~~ (done)
-5. Streamlit (4), running the agent
+5. ~~Streamlit (4), running the agent~~ (done)
 6. MCP server (8), reusing the same tools
 7. Extensions (9–11) as time allows
 8. Report (16) throughout

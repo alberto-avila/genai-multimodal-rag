@@ -16,5 +16,5 @@ langchain-core
 langchain-mistralai
 langgraph
 langsmith
-streamlit
+streamlit>=1.66   # app.py uses step/compact expanders and chat_input file upload
 kagglehub

@@ -12,7 +12,10 @@ Final project for UChicago *Gen AI Principles* (Course Project II): a multimodal
 pip install -r requirements.txt
 cp .env.example .env        # MISTRAL_API_KEY, LANGCHAIN_API_KEY, KAGGLE_USERNAME/KAGGLE_KEY
 jupyter nbconvert --to notebook --execute multimodal_rag.ipynb   # headless full run
+streamlit run app.py        # chat UI; needs the Qdrant index from notebook Sections 1–3
 ```
+
+Embedded Qdrant allows one process at a time: stop the notebook kernel before starting the app, and vice versa.
 
 There are no tests or linters. The code lives in `src/`; `multimodal_rag.ipynb` imports it and runs each section (with `%autoreload 2`). Run from the project root: data paths are relative to it.
 
@@ -36,6 +39,6 @@ There are no tests or linters. The code lives in `src/`; `multimodal_rag.ipynb` 
 ## Conventions
 
 - **Modules:** `config` (Config, cache key) → `data` (Section 1) → `embeddings` (Section 2, `load_models` returns CLIP, MiniLM and the reranker) → `vectordb` (Section 3: `ensure_collection`, filters, search, rerank) → `rag` (Section 5: prompts, chain) → `tools` (catalog tools) → `agent` (Section 8) → `evaluate` (Sections 4, 6, 7, 8). Each module imports only modules to its left (`evaluate` takes the agent as an argument rather than importing it), and `data` doesn't import torch.
-- New logic goes in `src/`, not in notebook cells. Each notebook section is an import cell, then a single `# --- Run Section N ---` cell that only calls functions and shows results. The Streamlit `app.py` and the MCP server are planned to import the same modules (the agent and `CatalogTools`).
+- New logic goes in `src/`, not in notebook cells. Each notebook section is an import cell, then a single `# --- Run Section N ---` cell that only calls functions and shows results. The Streamlit `app.py` imports the same modules (the agent and `CatalogTools`), and so will the planned MCP server. `app.py` holds only UI code: it caches the models, Qdrant and `Retriever` with `@st.cache_resource` (it doesn't load the DataFrame; product cards use the Qdrant payloads via `CatalogTools.payloads`), runs the agent by default through `ShoppingAgent.stream` (events: `tool_start`, `tool_end`, `token`, `done`), and offers the fixed chain (streamed via `chain.stream`) with sidebar filter overrides. All agent variants share one `MemorySaver`, so changing a sidebar setting keeps the conversation.
 - `data/`, `.env`, and `*.pdf` are git-ignored.
 - **Evaluation** (`src/evaluate.py`): one relevant product per query; `rank_metrics` gives R@1/5/10, MRR@10, nDCG@10. Query sets: titles (easy, lexical), LLM-written shopper queries, and second images (only the first image is indexed). Same-image image→image recall is trivially ~1.0, so it isn't used. `TEST_SET` (36 labeled questions, with expected filters and types including `not_in_catalog`) drives filter-extraction accuracy and the judge (`cfg.judge_model` = `mistral-large-latest`, different from the answerer). `ROUTING_SET` (32 labeled turns, some multi-turn) checks the agent's route, filters and follow-up uids. LLM results vary between runs (temperature 0.2): routing has scored 30–32/32.

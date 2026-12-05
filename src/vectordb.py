@@ -208,6 +208,21 @@ class Retriever:
         return search(self.client, self.collection, q, "image", k, build_filter(**filters))
 
 
+# Calibrated on the second-image test (214 queries, a different photo of the same product): a top
+# cosine ≥ 0.85 that beats the runner-up by ≥ 0.03 was the right product 90% of the time and caught
+# about half of the real matches. Look-alikes (a photo of something the catalog doesn't carry) score
+# just as high but sit in a tight cluster, so the gap is what separates them.
+MATCH_MIN_SCORE = 0.85
+MATCH_MIN_GAP = 0.03
+
+
+def is_exact_match(hits: list[dict]) -> bool:
+    """Is hits[0] (from Retriever.image) probably the product in the photo, rather than a look-alike?"""
+    if len(hits) < 2:
+        return False
+    return hits[0]["score"] >= MATCH_MIN_SCORE and hits[0]["score"] - hits[1]["score"] >= MATCH_MIN_GAP
+
+
 def show_hits(title: str, hits: list[dict]) -> None:
     print(f"\n{title}")
     for h in hits:

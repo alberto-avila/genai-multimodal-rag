@@ -58,6 +58,14 @@ The pipeline caches its work. On later runs it skips any step whose output alrea
 
 All settings (sample size, models, `top_k`, file paths) are in the `Config` class in `src/config.py`.
 
+### Chat app
+
+```bash
+streamlit run app.py
+```
+
+The app needs the Qdrant index, so run notebook Sections 1–3 once first. Embedded Qdrant allows only one process at a time, so stop the notebook kernel before starting the app. You can type a question or attach a photo. By default the agent answers: you see each tool call it makes, the answer as it streams, and product cards with the image, price and a link. The sidebar switches to the fixed chain and sets the search mode, reranking, `top_k`, zero- or few-shot prompting, and category and price filters that override the ones the LLM extracts.
+
 ## Code structure
 
 | Notebook section | Module | Contents |
@@ -71,6 +79,7 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 | 6. Prompt experiments | `src/evaluate.py` | Zero-shot vs. few-shot comparison |
 | 7. Response evaluation | `src/evaluate.py` | Filter-extraction accuracy, LLM-as-judge on a 36-question labeled test set, image questions |
 | 8. Agent | `src/agent.py`, `src/tools.py` | LangGraph shopping agent with five catalog tools, routing evaluation, agent vs chain |
+| Chat app | `app.py` | Streamlit chat UI over the agent (or the fixed chain) |
 
 ## Evaluation
 
@@ -95,7 +104,7 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 - [x] Hybrid retrieval (BM25 + dense), LLM-extracted filters, a fuller evaluation
 - [x] Agentic routing (LangGraph) with tools in `src/tools.py`
 - [ ] MCP server reusing the same tools
-- [ ] Build the Streamlit interface (text input and image upload)
+- [x] Streamlit chat app (text and image input, streamed answers, product cards)
 - [ ] Optional: add a vision model (e.g. Pixtral or LLaVA) to caption uploaded images
 - [ ] Write the research report
 

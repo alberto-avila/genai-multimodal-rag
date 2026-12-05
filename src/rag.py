@@ -10,7 +10,7 @@ from langchain_mistralai import ChatMistralAI
 from pydantic import BaseModel, Field
 
 from .config import Config
-from .vectordb import Retriever
+from .vectordb import Retriever, is_exact_match
 
 
 def get_llm(cfg: Config, model: str | None = None) -> ChatMistralAI:
@@ -81,12 +81,18 @@ def build_prompt(mode: str = "zero") -> ChatPromptTemplate:
 
 
 IMAGE_NOTE = ("The shopper uploaded a photo. The products below are ranked by visual similarity to it; "
-              "[1] is the closest match and most likely the product in the photo.\n\n")
+              "[1] is very likely the product in the photo.\n\n")
+IMAGE_NOTE_SIMILAR = ("The shopper uploaded a photo. None of the products below is clearly the product in it "
+                      "(it may not be in the catalog). They are the most visually similar products. "
+                      "Say you couldn't find that exact product and present them as similar products; don't claim any of them is the "
+                      "one in the photo.\n\n")
 
 
 def format_context(hits: list[dict], image_query: bool = False) -> str:
     body = "\n\n---\n\n".join(f"[{i+1}] {h['product_text']}" for i, h in enumerate(hits))
-    return (IMAGE_NOTE if image_query else "") + body
+    if not image_query:
+        return body
+    return (IMAGE_NOTE if is_exact_match(hits) else IMAGE_NOTE_SIMILAR) + body
 
 
 # ----------------------------------------------------------------------------- chain

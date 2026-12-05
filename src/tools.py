@@ -5,7 +5,7 @@ only adds its own thin wrapper.
 """
 from qdrant_client import models
 
-from .vectordb import Retriever, list_categories, search
+from .vectordb import Retriever, is_exact_match, list_categories, search
 
 SNIPPET_CHARS = 220
 
@@ -74,6 +74,14 @@ class CatalogTools:
         pts = self.r.client.retrieve(self.r.collection, ids=[pid], with_payload=True, with_vectors=with_vectors)
         return pts[0] if pts else None
 
+    def payloads(self, uids: list[str]) -> list[dict]:
+        """Full stored payloads (incl. image path and URL) for the given uids, in order. For UIs, not the LLM."""
+        pids = {u: self._point_id(u) for u in uids}
+        pts = self.r.client.retrieve(self.r.collection, ids=[p for p in pids.values() if p is not None],
+                                     with_payload=True)
+        by_id = {p.id: p.payload for p in pts}
+        return [by_id[pids[u]] for u in uids if pids[u] in by_id]
+
     # --- tools
     def list_categories(self) -> list[str]:
         if self._categories is None:
@@ -92,10 +100,16 @@ class CatalogTools:
         return out
 
     def search_by_image(self, image, text_hint: str | None = None, k: int = 5) -> dict:
-        """CLIP image search; results are ranked by visual similarity ([0] is the closest match)."""
+        """CLIP image search, ranked by visual similarity. `exact_match` says whether the first result is
+        probably the product in the photo, or the catalog only has look-alikes."""
         if image is None:
             return {"results": [], "note": "No image has been uploaded in this conversation."}
-        return {"results": [summarize(h) for h in self.r.image(image, k, text_hint=text_hint)]}
+        hits = self.r.image(image, max(k, 2), text_hint=text_hint)
+        exact = is_exact_match(hits)
+        note = ("The first result is very likely the product in the photo." if exact else
+                "None of these is clearly the product in the photo (it may not be in the catalog). "
+                "These are the most visually similar products.")
+        return {"exact_match": exact, "note": note, "results": [summarize(h) for h in hits[:k]]}
 
     def get_product(self, uid: str) -> dict:
         p = self._point(uid)
