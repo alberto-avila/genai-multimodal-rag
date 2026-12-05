@@ -8,7 +8,7 @@ Final project for *Generative AI Principles* (University of Chicago), Course Pro
 
 ```
                     ┌──────────────────────────┐
- Text question ───► │ MiniLM text encoder      │──┐   ┌──────────────┐  top 20  ┌───────────────┐  top 5  ┌─────────────────┐
+ Text question ───► │ MiniLM + BM25 (hybrid)   │──┐   ┌──────────────┐  top 20  ┌───────────────┐  top 5  ┌─────────────────┐
  (+ category /      └──────────────────────────┘  ├──►│  Qdrant      │────────► │ Cross-encoder │───────► │ Mistral Small 3 │──► Answer
   price filters)                                  │   │  text_dense, │          │ reranker      │         │ via LangChain   │
                     ┌──────────────────────────┐  │   │  text, image │───────────────────────────────────► │                 │
@@ -16,9 +16,10 @@ Final project for *Generative AI Principles* (University of Chicago), Course Pro
                     └──────────────────────────┘      └──────────────┘
 ```
 
-- **MiniLM** (`sentence-transformers/all-MiniLM-L6-v2`) embeds each product's title, category and description for text questions. A **cross-encoder** (`cross-encoder/ms-marco-MiniLM-L-6-v2`) then reranks the top 20 matches.
+- **Hybrid text search:** **MiniLM** (`sentence-transformers/all-MiniLM-L6-v2`) embeds each product's title, category and description, and **BM25** catches exact words (brands, characters, model numbers). Qdrant merges the two result lists with Reciprocal Rank Fusion, and a **cross-encoder** (`cross-encoder/ms-marco-MiniLM-L-6-v2`) reranks the top 30.
+- **Filters from the question:** Mistral pulls price and category constraints out of the question ("LEGO sets under $50") and turns them into Qdrant filters.
 - **CLIP** (`openai/clip-vit-base-patch32`) turns product text and images into vectors in a shared space, so an uploaded photo can find the product, and text can find images.
-- **Qdrant** (local mode, no Docker needed) stores one record per product with three vectors (`text_dense`, CLIP `text`, CLIP `image`) plus its metadata, and filters by category and price.
+- **Qdrant** (local mode, no Docker needed) stores one record per product with three dense vectors (`text_dense`, CLIP `text`, CLIP `image`), one sparse BM25 vector, and its metadata.
 - **Mistral Small 3** (`mistral-small-latest`, open weights under Apache 2.0) reads only text. For image questions, CLIP identifies the product, and the LLM answers from the description of the retrieved product. The brief suggests Mixtral, but Mistral no longer serves Mixtral through its API, so Mistral Small 3 replaces it.
 - **LangChain + LangSmith** run the pipeline and record every step (the search, the prompt, the model output) so each run can be inspected.
 
@@ -62,23 +63,33 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 |---|---|---|
 | 0. Setup | `src/config.py` | `Config`, environment variables, seeds, cache key |
 | 1. Data | `src/data.py` | Kaggle download, cleaning, product texts, image download and validation, EDA plots |
-| 2. Embeddings | `src/embeddings.py` | CLIP text and image embeddings, MiniLM text embeddings, reranker |
-| 3. Vector DB | `src/vectordb.py` | Qdrant collection, filters, text/image search, reranking |
-| 4. Retrieval evaluation | `src/evaluate.py` | Recall@1, @5 and @10 |
-| 5. RAG chain | `src/rag.py` | Prompts, LangChain + Mistral Small chain |
+| 2. Embeddings | `src/embeddings.py` | CLIP, MiniLM and BM25 encoders, reranker |
+| 3. Vector DB | `src/vectordb.py` | Qdrant collection, filters, `Retriever` (five text search modes, hybrid RRF, rerank, image + text hint) |
+| 4. Retrieval evaluation | `src/evaluate.py` | Ablation with Recall@K, MRR, nDCG@10 and latency on titles, LLM-written shopper queries and second images |
+| 5. RAG chain | `src/rag.py` | Filter extraction, prompts, LangChain + Mistral Small chain |
 | 6. Prompt experiments | `src/evaluate.py` | Zero-shot vs. few-shot comparison |
-| 7. Response evaluation | `src/evaluate.py` | LLM-as-judge scores for relevance and faithfulness |
+| 7. Response evaluation | `src/evaluate.py` | Filter-extraction accuracy, LLM-as-judge on a 36-question labeled test set, image questions |
 
 ## Evaluation
 
-- **Retrieval:** Recall@K. Each product's own title or image is the query, and its own ID is the correct answer. On 500 products, title → MiniLM gets Recall@1 0.942 and Recall@10 0.996. CLIP text → image gets 0.348 and 0.672. (CLIP text → text and image → image are close to 1.0 by construction, because the query is the indexed item itself.)
-- **Responses:** an LLM-as-judge scores answers from 1 to 5 on relevance and faithfulness to the retrieved context, alongside a manual review.
+- **Retrieval:** one correct product per query; Recall@1/5/10, MRR@10 and nDCG@10. The main test uses 200 shopper queries written by Mistral without brand names (for example "soft plush sloth stuffed animal for cuddling"):
+
+  | Method | R@1 | R@10 | MRR@10 | ms/query |
+  |---|---|---|---|---|
+  | CLIP text → image | 0.365 | 0.635 | 0.448 | 33 |
+  | Dense (MiniLM) | 0.650 | 0.880 | 0.738 | 28 |
+  | BM25 | 0.845 | 0.980 | 0.898 | 375 |
+  | Hybrid (RRF) | 0.780 | 0.970 | 0.861 | 454 |
+  | **Hybrid + rerank** | **0.855** | **0.980** | **0.904** | 555 |
+
+  The queries are written from the product text, so they share some words with it, which favours BM25. Searching with a product's *second* photo (only the first is indexed) finds it first 40% of the time and in the top 10 56% of the time.
+- **Responses:** Mistral Large (a different model from the answerer) judges each answer from 1 to 5 for relevance and faithfulness, and records whether it declined. On 36 labeled questions, including 8 the catalog can't answer, zero-shot scores 4.97 / 4.92 and declines correctly 97% of the time. Filter extraction matches the labels on 35 of 36 questions.
 
 ## Roadmap
 
 - [x] Run the full pipeline and record the evaluation results
 - [x] Split the notebook sections into `src/` modules
-- [ ] Hybrid retrieval (BM25 + dense), LLM-extracted filters, a fuller evaluation
+- [x] Hybrid retrieval (BM25 + dense), LLM-extracted filters, a fuller evaluation
 - [ ] Agentic routing with tools shared with an MCP server
 - [ ] Build the Streamlit interface (text input and image upload)
 - [ ] Optional: add a vision model (e.g. Pixtral or LLaVA) to caption uploaded images
@@ -86,4 +97,4 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 
 ## Tech stack
 
-Python · PyTorch · Hugging Face Transformers (CLIP) · Sentence Transformers (MiniLM, cross-encoder) · Qdrant · LangChain · LangSmith · Mistral API (Mistral Small 3) · Streamlit · kagglehub
+Python · PyTorch · Hugging Face Transformers (CLIP) · Sentence Transformers (MiniLM, cross-encoder) · fastembed (BM25) · Qdrant · LangChain · LangSmith · Mistral API (Mistral Small 3) · Streamlit · kagglehub

@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+from fastembed import SparseTextEmbedding
 from sentence_transformers import CrossEncoder, SentenceTransformer
 from transformers import CLIPModel, CLIPProcessor
 
@@ -63,13 +64,28 @@ def load_reranker(model_name: str) -> CrossEncoder:
     return CrossEncoder(model_name, device=DEVICE)
 
 
+def load_sparse_encoder(model_name: str) -> SparseTextEmbedding:
+    return SparseTextEmbedding(model_name)
+
+
+def embed_sparse(texts: list[str], encoder: SparseTextEmbedding, batch_size: int = 256) -> list:
+    """BM25 document vectors (fastembed SparseEmbedding: .indices, .values). IDF is applied by Qdrant."""
+    return list(encoder.embed(texts, batch_size=batch_size))
+
+
+def embed_sparse_query(query: str, encoder: SparseTextEmbedding):
+    """BM25 query vector. Queries use query_embed (no document-length weighting)."""
+    return next(iter(encoder.query_embed(query)))
+
+
 def load_models(cfg: Config) -> dict:
-    """All query-time models: {'clip_model', 'clip_processor', 'text_encoder', 'reranker'}."""
+    """All query-time models: {'clip_model', 'clip_processor', 'text_encoder', 'sparse_encoder', 'reranker'}."""
     clip_model, clip_processor = load_clip(cfg.clip_model)
     return {
         "clip_model": clip_model,
         "clip_processor": clip_processor,
         "text_encoder": load_text_encoder(cfg.text_model),
+        "sparse_encoder": load_sparse_encoder(cfg.sparse_model),
         "reranker": load_reranker(cfg.reranker_model),
     }
 

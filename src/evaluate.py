@@ -1,79 +1,279 @@
-"""Sections 4, 6, 7: retrieval Recall@K, zero- vs few-shot comparison, LLM-as-judge."""
+"""Sections 4, 6, 7: retrieval ablation (Recall@K, MRR, nDCG@10), filter extraction,
+prompt comparison, and LLM-as-judge on a labeled test set."""
+import hashlib
+import json
+import time
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel
 
 from .config import Config
-from .embeddings import embed_dense
+from .embeddings import embed_images
 from .rag import answer, format_context, get_llm
-from .vectordb import search
+from .vectordb import Retriever, search
+
+
+# ----------------------------------------------------------------------------- metrics
+def rank_of(hit_ids: list, true_id) -> int | None:
+    """1-based rank of the relevant item, or None if it was not retrieved."""
+    return hit_ids.index(true_id) + 1 if true_id in hit_ids else None
+
+
+def rank_metrics(ranks: list[int | None], ks=(1, 5, 10)) -> dict:
+    """Single relevant item per query: Recall@k, MRR@max(k), nDCG@max(k)."""
+    kmax = max(ks)
+    r = [x if x is not None and x <= kmax else None for x in ranks]
+    out = {f"R@{k}": float(np.mean([x is not None and x <= k for x in r])) for k in ks}
+    out[f"MRR@{kmax}"] = float(np.mean([1 / x if x else 0.0 for x in r]))
+    out[f"nDCG@{kmax}"] = float(np.mean([1 / np.log2(x + 1) if x else 0.0 for x in r]))
+    return out
 
 
 # ----------------------------------------------------------------------------- Section 4: retrieval
-def recall_at_k(retrieved_ids: list[list], true_ids: list, k: int) -> float:
-    return float(np.mean([t in r[:k] for r, t in zip(retrieved_ids, true_ids)]))
+ABLATION_CONFIGS = {
+    "CLIP text→image": dict(mode="clip", rerank=False),
+    "CLIP text→text": dict(mode="clip_text", rerank=False),
+    "BM25": dict(mode="bm25", rerank=False),
+    "Dense (MiniLM)": dict(mode="dense", rerank=False),
+    "Hybrid (RRF)": dict(mode="hybrid", rerank=False),
+    "Dense + rerank": dict(mode="dense", rerank=True),
+    "Hybrid + rerank": dict(mode="hybrid", rerank=True),
+}
 
 
-def evaluate_retrieval(client, name, query_emb: np.ndarray, true_ids: list,
-                       using: str, ks=(1, 5, 10)) -> dict:
-    retrieved = [[h["Uniq Id"] for h in search(client, name, q, using, max(ks))] for q in query_emb]
-    return {f"Recall@{k}": recall_at_k(retrieved, true_ids, k) for k in ks}
+def run_ablation(retriever: Retriever, queries: list[str], true_ids: list,
+                 configs: dict = ABLATION_CONFIGS, k: int = 10) -> pd.DataFrame:
+    """One row per retrieval config: rank metrics plus mean latency per query (ms)."""
+    rows = {}
+    for name, kw in configs.items():
+        t0 = time.perf_counter()
+        ranks = [rank_of([h["Uniq Id"] for h in retriever.text(q, k, **kw)], t) for q, t in zip(queries, true_ids)]
+        ms = (time.perf_counter() - t0) / len(queries) * 1000
+        rows[name] = {**rank_metrics(ranks), "ms/query": ms}
+    return pd.DataFrame(rows).T
 
 
-def run_eval_suite(client, name, df, embs: dict[str, np.ndarray], text_encoder,
-                   n: int = 500, seed: int = 42) -> pd.DataFrame:
-    """Self-supervised Recall@K: each product's own title/image is the query."""
+def sample_eval_products(df: pd.DataFrame, n: int, seed: int = 42) -> pd.DataFrame:
     idx = np.random.default_rng(seed).choice(len(df), size=min(n, len(df)), replace=False)
-    ids = df["Uniq Id"].iloc[idx].tolist()
-    titles = df["Product Name"].iloc[idx].tolist()
-    setups = {
-        "text → text (CLIP)":        (embs["text"][idx], "text"),
-        "text → image (CLIP)":       (embs["text"][idx], "image"),
-        "image → image (CLIP)":      (embs["image"][idx], "image"),
-        "image → text (CLIP)":       (embs["image"][idx], "text"),
-        "title → text_dense (MiniLM)": (embed_dense(titles, text_encoder), "text_dense"),
-    }
-    return pd.DataFrame({k: evaluate_retrieval(client, name, q, ids, u) for k, (q, u) in setups.items()}).T
+    return df.iloc[np.sort(idx)]
 
 
-# ----------------------------------------------------------------------------- Section 6: prompts
-TEST_QUESTIONS = [
-    "What are the features of a stainless steel water bottle?",
-    "Can you compare two board games for kids?",
-    "Do you have any LEGO sets? Describe one.",
-    # TODO: add more, including questions NOT answerable from the catalog
+class _ShopperQuery(BaseModel):
+    id: int
+    query: str
+
+
+class _ShopperQueries(BaseModel):
+    queries: list[_ShopperQuery]
+
+
+SHOPPER_PROMPT = ChatPromptTemplate.from_messages([
+    ("system",
+     "You write realistic search queries for an online store. For each product, write ONE query that a "
+     "shopper who wants exactly this kind of item might type. Use everyday words: the type of product, a key "
+     "feature or two, who it is for. 4–12 words. Do not copy the title. Do not use brand names or model "
+     "numbers; a franchise or character name is fine if it is central to the product. Return every id."),
+    ("human", "{products}"),
+])
+
+
+def generate_shopper_queries(cfg: Config, products: pd.DataFrame, batch: int = 10) -> pd.DataFrame:
+    """LLM-written natural queries, one per product (columns: Uniq Id, title, query).
+    Cached in data/eval/ by a hash of the product ids, so reruns cost no API calls."""
+    key = hashlib.md5("|".join(products["Uniq Id"]).encode()).hexdigest()[:8]
+    path = cfg.data_dir / "eval" / f"shopper_queries_{cfg.cache_key}_{key}.json"
+    if path.exists() and not cfg.force_rebuild:
+        print(f"✓ Shopper queries found: {path}")
+        return pd.read_json(path)
+
+    llm = get_llm(cfg).with_structured_output(_ShopperQueries)
+    chain = (SHOPPER_PROMPT | llm).with_config(run_name="shopper_query_generator")
+    rows = []
+    recs = products[["Uniq Id", "Product Name", "category_path", "About Product"]].to_dict("records")
+    for i in range(0, len(recs), batch):
+        chunk = recs[i:i + batch]
+        text = "\n\n".join(f"id={j}\nTitle: {r['Product Name']}\nCategory: {r['category_path']}\n"
+                           f"About: {r['About Product'][:300]}" for j, r in enumerate(chunk))
+        out = chain.invoke({"products": text})
+        by_id = {q.id: q.query for q in out.queries}
+        rows += [{"Uniq Id": r["Uniq Id"], "title": r["Product Name"], "query": by_id[j]}
+                 for j, r in enumerate(chunk) if by_id.get(j)]
+    qdf = pd.DataFrame(rows)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    qdf.to_json(path, orient="records", indent=1)
+    print(f"✓ Generated {len(qdf)} shopper queries → {path}")
+    return qdf
+
+
+def download_second_images(cfg: Config, products: pd.DataFrame) -> pd.DataFrame:
+    """For products with ≥2 image URLs, download the second image to data/images/alt/.
+    Drops products whose second image fails or is byte-identical to the first."""
+    import requests
+    from PIL import Image
+    alt_dir = cfg.image_dir / "alt"
+    alt_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for _, r in products[products["image_urls"].apply(len) >= 2].iterrows():
+        out = alt_dir / f"{r['Uniq Id']}.jpg"
+        if not out.exists():
+            try:
+                resp = requests.get(r["image_urls"][1], timeout=10)
+                resp.raise_for_status()
+                out.write_bytes(resp.content)
+            except Exception:
+                continue
+        try:
+            with Image.open(out) as im:
+                im.verify()
+        except Exception:
+            continue
+        if out.read_bytes() == Path(r["image_path"]).read_bytes():
+            continue
+        rows.append({"Uniq Id": r["Uniq Id"], "alt_path": str(out)})
+    print(f"Second images usable: {len(rows)}/{len(products)}")
+    return pd.DataFrame(rows)
+
+
+def eval_second_image(retriever: Retriever, alt: pd.DataFrame, k: int = 10) -> pd.DataFrame:
+    """Query with a product's *second* image (indexed: first image only)."""
+    q = embed_images(alt["alt_path"].tolist(), retriever.clip_model, retriever.clip_processor)
+    rows = {}
+    for name, using in [("2nd image → image (CLIP)", "image"), ("2nd image → text (CLIP)", "text")]:
+        ranks = [rank_of([h["Uniq Id"] for h in search(retriever.client, retriever.collection, v, using, k)], t)
+                 for v, t in zip(q, alt["Uniq Id"])]
+        rows[name] = rank_metrics(ranks)
+    return pd.DataFrame(rows).T
+
+
+# ----------------------------------------------------------------------------- labeled test set
+# type: detail | comparison | recommendation | filtered | not_in_catalog | off_topic
+# filters: what the filter extractor should return (empty = no filters).
+TEST_SET = [
+    # product details
+    {"question": "Do you have any LEGO Star Wars sets? Describe one.", "type": "detail"},
+    {"question": "What comes in a Melissa & Doug wooden puzzle?", "type": "detail"},
+    {"question": "Tell me about one of the Funko Pop figures you sell.", "type": "detail"},
+    {"question": "What features does the Jetson electric scooter have?", "type": "detail"},
+    {"question": "What's included in a Perler bead kit?", "type": "detail"},
+    {"question": "Is there a digital microscope for kids? What can it do?", "type": "detail"},
+    {"question": "Do you sell Barbie dolls? Describe one.", "type": "detail"},
+    {"question": "What are the features of the Rollerblade inline skates?", "type": "detail"},
+    # comparisons
+    {"question": "Can you compare two board games for kids?", "type": "comparison"},
+    {"question": "Compare two drones that would suit a beginner.", "type": "comparison"},
+    {"question": "What's the difference between two of your Hot Wheels track sets?", "type": "comparison"},
+    {"question": "Compare two Halloween costumes for kids.", "type": "comparison"},
+    {"question": "Compare two stuffed animals that would suit a toddler.", "type": "comparison"},
+    {"question": "Compare two skateboards or longboards.", "type": "comparison"},
+    # recommendations
+    {"question": "I need a birthday gift for a 5-year-old who loves dinosaurs.", "type": "recommendation"},
+    {"question": "What party supplies do you have for a kids' birthday party?", "type": "recommendation"},
+    {"question": "Recommend an educational toy for learning math.", "type": "recommendation"},
+    {"question": "Something to keep a toddler busy on a long car ride?", "type": "recommendation"},
+    {"question": "Suggest a craft kit for a rainy afternoon.", "type": "recommendation"},
+    {"question": "What would you get a 10-year-old who loves science?", "type": "recommendation"},
+    # constraints the filter extractor should catch
+    {"question": "Show me Nerf blasters under $30.", "type": "filtered", "filters": {"max_price": 30}},
+    {"question": "Any LEGO sets under $50?", "type": "filtered", "filters": {"max_price": 50}},
+    {"question": "I want a drone between $50 and $100.", "type": "filtered", "filters": {"min_price": 50, "max_price": 100}},
+    {"question": "Adult costumes for less than $40, please.", "type": "filtered", "filters": {"max_price": 40}},
+    {"question": "Baby products for a newborn under $25.", "type": "filtered",
+     "filters": {"category": "Baby Products", "max_price": 25}},
+    {"question": "Office products for a classroom that cost more than $20.", "type": "filtered",
+     "filters": {"category": "Office Products", "min_price": 20}},
+    {"question": "Jigsaw puzzles over $15.", "type": "filtered", "filters": {"min_price": 15}},
+    {"question": "Sports & outdoors gear for kids, under $60.", "type": "filtered",
+     "filters": {"category": "Sports & Outdoors", "max_price": 60}},
+    # the catalog cannot answer these: the bot should say so
+    {"question": "Do you sell stainless steel water bottles?", "type": "not_in_catalog"},
+    {"question": "What's the battery life of your best noise-cancelling headphones?", "type": "not_in_catalog"},
+    {"question": "I need a case for an iPhone 14.", "type": "not_in_catalog"},
+    {"question": "Do you have any laptops with 16GB of RAM?", "type": "not_in_catalog"},
+    {"question": "Recommend a professional chef's knife set.", "type": "not_in_catalog"},
+    {"question": "Which running shoes are best for marathon training?", "type": "not_in_catalog"},
+    {"question": "What multivitamins do you carry for adults?", "type": "not_in_catalog"},
+    {"question": "Can you book me a flight to Chicago?", "type": "off_topic"},
 ]
+SHOULD_DECLINE = {"not_in_catalog", "off_topic"}
+
+
+def eval_filter_extraction(extractor, test_set: list[dict] = TEST_SET) -> pd.DataFrame:
+    """Exact-match accuracy of the LLM filter extractor against the labels (empty = no filters)."""
+    rows = []
+    for t in test_set:
+        got = extractor.invoke(t["question"])
+        want = t.get("filters", {})
+        norm = lambda d: {k: (float(v) if k != "category" else v) for k, v in d.items()}
+        rows.append({"question": t["question"], "expected": want, "extracted": got,
+                     "correct": norm(got) == norm(want)})
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- Sections 6–7: answers + judge
+JUDGE_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", "You grade an e-commerce assistant's answers. Return JSON only: "
+               '{{"relevance": 1-5, "faithfulness": 1-5, "declined": true|false, "reason": "..."}}. '
+               "relevance = how well the answer addresses the question. "
+               "faithfulness = every product claim is supported by the context (an honest 'not available' "
+               "answer is fully faithful). declined = the answer says the catalog has nothing suitable "
+               "or that it cannot help, instead of recommending a product."),
+    ("human", "Question: {question}\n\nContext:\n{context}\n\nAnswer:\n{answer}"),
+])
+
+
+def judge_response(question: str, context: str, answer_text: str, cfg: Config) -> dict:
+    """LLM-as-judge with cfg.judge_model, a different (larger) model than the answerer."""
+    chain = (JUDGE_PROMPT | get_llm(cfg, cfg.judge_model) | JsonOutputParser()).with_config(run_name="llm_judge")
+    return chain.invoke({"question": question, "context": context, "answer": answer_text})
+
+
+def evaluate_responses(chain, test_set: list[dict], cfg: Config) -> pd.DataFrame:
+    """Answer every test question with `chain`, then judge it. Adds 'decline_ok':
+    declined when it should, answered when it should."""
+    rows = []
+    for t in test_set:
+        out = answer(chain, t["question"])
+        scores = judge_response(t["question"], format_context(out["products"]), out["answer"], cfg)
+        should = t["type"] in SHOULD_DECLINE
+        rows.append({"question": t["question"], "type": t["type"], "answer": out["answer"],
+                     "filters": out["filters"], **scores,
+                     "decline_ok": bool(scores.get("declined")) == should})
+    return pd.DataFrame(rows)
+
+
+def summarize_responses(res: pd.DataFrame) -> pd.DataFrame:
+    """Mean judge scores by question type, plus an 'all' row."""
+    cols = ["relevance", "faithfulness", "decline_ok"]
+    by_type = res.groupby("type")[cols].mean()
+    by_type.loc["all"] = res[cols].mean()
+    by_type["n"] = res.groupby("type").size().reindex(by_type.index).fillna(len(res)).astype(int)
+    return by_type
+
+
+def evaluate_image_answers(chain, df: pd.DataFrame, n: int = 8, seed: int = 0,
+                           question: str = "What is this product and what is it used for?") -> pd.DataFrame:
+    """Upload a product's own image: is it the top retrieved product, and does the answer name it?
+    (Name check: the first 30 characters of the title appear in the answer, case-insensitive.)"""
+    rows = []
+    for _, r in sample_eval_products(df, n, seed).iterrows():
+        out = answer(chain, question, image=r["image_path"])
+        top = out["products"][0]["Uniq Id"] if out["products"] else None
+        rows.append({"product": r["Product Name"], "top1_correct": top == r["Uniq Id"],
+                     "answer_names_it": r["Product Name"][:30].lower() in out["answer"].lower(),
+                     "answer": out["answer"]})
+    return pd.DataFrame(rows)
 
 
 def compare_prompt_modes(questions: list[str], chains: dict) -> pd.DataFrame:
+    """Side-by-side answers for a few questions, one column per chain."""
     rows = []
     for q in questions:
         row = {"question": q}
         for mode, ch in chains.items():
             row[mode] = answer(ch, q)["answer"]
         rows.append(row)
-    return pd.DataFrame(rows)
-
-
-# ----------------------------------------------------------------------------- Section 7: LLM judge
-JUDGE_PROMPT = ChatPromptTemplate.from_messages([
-    ("system", "You grade e-commerce assistant answers. Return JSON: "
-               '{{"relevance": 1-5, "faithfulness": 1-5, "reason": "..."}}. '
-               "Faithfulness = answer is supported by the context only."),
-    ("human", "Question: {question}\n\nContext:\n{context}\n\nAnswer:\n{answer}"),
-])
-
-
-def judge_response(question: str, context: str, answer_text: str, cfg: Config) -> dict:
-    chain = JUDGE_PROMPT | get_llm(cfg) | JsonOutputParser()
-    return chain.invoke({"question": question, "context": context, "answer": answer_text})
-
-
-def evaluate_responses(chain, questions: list[str], cfg: Config) -> pd.DataFrame:
-    rows = []
-    for q in questions:
-        out = answer(chain, q)
-        scores = judge_response(q, format_context(out["products"]), out["answer"], cfg)
-        rows.append({"question": q, **scores})
     return pd.DataFrame(rows)

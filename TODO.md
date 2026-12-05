@@ -3,11 +3,11 @@
 ## Current state (as of 2026-12-04)
 
 - **Two-thirds of the catalog is toys.** The whole 2020 file is now used: 9,975 products with valid images. 6,642 (67%) are "Toys & Games", 827 are "Uncategorized", and the next largest are Home & Kitchen (708), Clothing (626) and Sports (540). We decided to keep this one source.
-- **Text search uses a dedicated text model now.** Questions go to MiniLM (`text_dense`), then a cross-encoder reranker. Filtered queries work well ("princess costume for girls", Clothing, $20–50 returns five costumes). "Wireless bluetooth headphones" is still weak, because the catalog has almost no headphones: the best matches are kids' Bluetooth speakers and headphones.
-- **Recall (Section 4, 500 products):** title → `text_dense` R@1 0.942 / R@10 0.996. CLIP text → image R@1 0.348 / R@10 0.672, and image → text R@1 0.388 / R@10 0.710. CLIP text → text and image → image are trivially ~1.0, because the query is the indexed item itself.
-- **Image queries:** CLIP finds the right product (score 1.0), but the LLM sometimes describes a different product from the top 5 in its answer. The prompt should say that result [1] is the uploaded item.
-- **The products have more than one image.** `image_urls` keeps them all (3.4 per product on average), but only the first is downloaded. A second image would make image→image Recall a real test.
-- **The evaluation is thin.** The few-shot prompt has only one example. Only 3 test questions exist. The LLM judge is the same model that writes the answers, so it grades its own work.
+- **Hybrid retrieval is in place.** Text questions use dense (MiniLM) + BM25 fused with RRF, then a cross-encoder reranker, with LLM-extracted category/price filters. The catalog still has almost no headphones, so "wireless bluetooth headphones" returns kids' Bluetooth speakers.
+- **Retrieval results (Section 4).** On 200 LLM-written shopper queries, R@1 / R@10 / MRR@10 are: CLIP text→image 0.365 / 0.635 / 0.448, dense 0.650 / 0.880 / 0.738, BM25 0.845 / 0.980 / 0.898, hybrid 0.780 / 0.970 / 0.861, hybrid + rerank **0.855 / 0.980 / 0.904**. Caveat: the queries are written from the product text, so they share words with it and favour BM25. Hybrid without rerank is worse than BM25 alone; the reranker is what makes hybrid pay off. Title queries are near 1.0 for every text method.
+- **Image retrieval with the *second* image** is the real test: R@1 0.399, R@10 0.563 (n=213). With the same image, the top hit is always right, and the answer now names the product in 7 of 8 image questions.
+- **Latency:** BM25 and hybrid take ~400–550 ms per query in embedded Qdrant (sparse search there is brute force), vs ~30 ms for dense. Server mode would be much faster.
+- **Response eval:** filter extraction is 97% exact (35/36; it added `Toys & Games` to "Jigsaw puzzles over $15"). The judge (`mistral-large`) gives zero-shot 4.97 relevance / 4.92 faithfulness and few-shot 4.81 / 4.89, which is close to the ceiling, so it barely separates the variants. It declined correctly on all 8 unanswerable questions but wrongly declined one answerable one ("keep a toddler busy on a long car ride").
 
 ## P0: Fix retrieval and data (everything else depends on these)
 
@@ -22,12 +22,13 @@ Decision (2026-12-04): stay with the Amazon Product Dataset 2020 only (same as t
 
 ### 2. Implement hybrid RAG
 - [x] Add a **dedicated text embedding model** as a third named vector, `text_dense` (`all-MiniLM-L6-v2`, as in the Applied Gen AI project). Keep CLIP for any search that crosses between text and images. A stronger model (`bge-small-en-v1.5`) is an easy swap via `Config.text_model`.
-- [ ] Add a **sparse/BM25 vector** in Qdrant (`SparseVectorParams`, or `fastembed` BM25/SPLADE) to catch exact matches on brands, model numbers and sizes.
-- [ ] Combine results with Qdrant's Query API (`prefetch` plus `FusionQuery(fusion=RRF)`). This works in local mode.
-- [ ] **Metadata filters:** have the LLM pull price and category out of the question ("headphones under $50") and turn them into Qdrant `Filter`s. (`build_filter` for category/price is done; LLM extraction is not. The dataset has no brand.)
+- [x] Add a **sparse/BM25 vector** in Qdrant (fastembed `Qdrant/bm25`, `Modifier.IDF`) to catch exact matches on brands, model numbers and sizes.
+- [x] Combine results with Qdrant's Query API (`prefetch` plus `FusionQuery(fusion=RRF)`). This works in local mode.
+- [x] **Metadata filters:** the LLM pulls price and category out of the question ("headphones under $50") and turns them into Qdrant `Filter`s (97% exact on the test set). The dataset has no brand.
 - [x] **Reranker:** fetch the top 20 and rerank with a cross-encoder (`ms-marco-MiniLM-L-6-v2`) before sending the top 5 to the LLM. Try `bge-reranker-base` in the ablation.
-- [ ] **Image + text queries:** a photo plus "but in red" should combine the image and text vectors, not ignore the text.
-- [ ] Ablation table (useful for the report): CLIP-only vs dense vs BM25 vs hybrid vs hybrid+rerank, measured by Recall@K.
+- [x] **Image + text queries:** `Retriever.image(image, text_hint=...)` adds a weighted CLIP text vector. (Untested: tune `hint_weight` on a few real examples.)
+- [x] Ablation table (useful for the report): CLIP vs dense vs BM25 vs hybrid vs hybrid+rerank, with Recall@K, MRR, nDCG@10 and latency.
+- [ ] Try a stronger dense model (`bge-small-en-v1.5`) and reranker (`bge-reranker-base`) in the ablation; dense is the weak branch of the hybrid.
 
 ## P1: Required deliverables
 
@@ -46,12 +47,15 @@ Needed before the app and the MCP server.
 - [ ] Optional: deploy on Streamlit Community Cloud or Hugging Face Spaces. Embedded Qdrant only works there if the data ships with the app; otherwise use Qdrant Cloud's free tier.
 
 ### 5. A fuller evaluation
-- [ ] Run Section 4 and record the results.
-- [ ] **Fair image→image test:** query with a product's *second* image, plus augmented images (crops, color shifts).
-- [ ] **Realistic text queries:** have the LLM write natural shopper questions for about 200 products ("something to keep my coffee hot") and use those as queries instead of exact titles.
-- [ ] Add MRR and nDCG@10 next to Recall@K.
-- [ ] Grow the test set to 30–50 questions: product details, comparisons, image identification, filters, and **questions the catalog can't answer** (to check that the bot declines).
-- [ ] Use a **different judge model** (for example `mistral-large`), or check the judge against 20 answers graded by hand. There's a `.deepeval/` folder already; DeepEval or RAGAS would add faithfulness, answer relevancy and context precision metrics.
+- [x] Run Section 4 and record the results.
+- [x] **Fair image→image test:** query with a product's *second* image.
+- [ ] Add augmented images (crops, color shifts).
+- [x] **Realistic text queries:** the LLM writes natural shopper queries for 200 products, cached in `data/eval/`.
+- [ ] Make them less lexical (forbid reusing words from the title) so BM25 isn't favoured.
+- [x] Add MRR and nDCG@10 next to Recall@K.
+- [x] Grow the test set to 30–50 questions (`TEST_SET`, 36 labeled): product details, comparisons, recommendations, filters, and questions the catalog can't answer. Image identification is checked separately on 8 products.
+- [x] Use a **different judge model** (`mistral-large-latest`).
+- [ ] The judge scores are near the ceiling (4.8–5.0): check it against 20 answers graded by hand, or use a stricter rubric. There's a `.deepeval/` folder already; DeepEval or RAGAS would add faithfulness, answer relevancy and context precision metrics.
 - [ ] Upload the test set as a LangSmith dataset and run experiments there, so prompt and retrieval variants are compared side by side.
 
 ### 6. Prompt engineering

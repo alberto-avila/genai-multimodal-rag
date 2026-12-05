@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 # Bump when the cleaning / text-building logic changes: it is part of the cache key,
 # so every cached artifact (parquet, embeddings, Qdrant collection) is rebuilt.
 DATA_VERSION = "v2"
+# Bump when the Qdrant schema changes (named vectors, sparse vectors): rebuilds only the collection.
+INDEX_VERSION = "v3"
 
 
 @dataclass
@@ -34,9 +36,13 @@ class Config:
     text_dim: int = 384
     batch_size: int = 64
 
+    sparse_model: str = "Qdrant/bm25"                          # fastembed BM25 (sparse, exact terms)
+
     # Retrieval
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    rerank_candidates: int = 20                                # dense hits fed to the reranker
+    candidates: int = 30                                       # hits per branch fused by RRF, and fed to the reranker
+    retrieval_mode: str = "hybrid"                             # clip | clip_text | dense | bm25 | hybrid
+    rerank: bool = True
 
     # Vector DB
     collection_prefix: str = "amazon_products"
@@ -45,6 +51,7 @@ class Config:
     llm_model: str = "mistral-small-latest"
     temperature: float = 0.2
     top_k: int = 5
+    judge_model: str = "mistral-large-latest"                  # different model from the answerer
 
     @property
     def cache_key(self) -> str:
@@ -58,7 +65,7 @@ class Config:
 
     @property
     def collection(self) -> str:
-        return f"{self.collection_prefix}_{self.cache_key}"
+        return f"{self.collection_prefix}_{self.cache_key}_{INDEX_VERSION}"
 
 
 def load_config(**overrides) -> Config:

@@ -1,4 +1,9 @@
-"""Section 3: Qdrant collection (three named vectors), filters, search and reranking."""
+"""Section 3: Qdrant collection, filters, search modes, hybrid fusion, reranking, and `Retriever`.
+
+Each product is one point with three dense named vectors (`text`, `image` from CLIP; `text_dense`
+from MiniLM) and one sparse vector (`bm25`, IDF applied by Qdrant).
+"""
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -6,18 +11,22 @@ import pandas as pd
 from qdrant_client import QdrantClient, models
 
 from .config import Config
-from .embeddings import embed_dense, embed_images, embed_texts
+from .embeddings import embed_dense, embed_images, embed_sparse, embed_sparse_query, embed_texts
 
 PAYLOAD_COLS = ["Uniq Id", "Product Name", "main_category", "category_path", "price", "price_imputed",
                 "product_text", "image_url", "image_urls", "image_path", "Product Url"]
+SPARSE = "bm25"
+TEXT_MODES = ("clip", "clip_text", "dense", "bm25", "hybrid")
 
 
+# ----------------------------------------------------------------------------- collection
 def get_qdrant_client(path: Path) -> QdrantClient:
     return QdrantClient(path=str(path))   # swap to QdrantClient(url=...) for server mode
 
 
 def init_collection(client: QdrantClient, name: str, dims: dict[str, int], recreate: bool = False) -> None:
-    """`dims` maps each named vector to its size, e.g. {'text': 512, 'image': 512, 'text_dense': 384}."""
+    """`dims` maps each dense named vector to its size, e.g. {'text': 512, 'image': 512, 'text_dense': 384}.
+    Also creates the sparse `bm25` vector with Qdrant-side IDF."""
     if recreate and client.collection_exists(name):
         client.delete_collection(name)
     if not client.collection_exists(name):
@@ -25,6 +34,7 @@ def init_collection(client: QdrantClient, name: str, dims: dict[str, int], recre
             collection_name=name,
             vectors_config={k: models.VectorParams(size=d, distance=models.Distance.COSINE)
                             for k, d in dims.items()},
+            sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
         )
 
 
@@ -33,32 +43,54 @@ def _py(v):
     return v.tolist() if hasattr(v, "tolist") else v
 
 
-def upsert_products(client, name, df, embs: dict[str, np.ndarray], batch_size: int = 256) -> None:
+def _sparse(e) -> models.SparseVector:
+    return models.SparseVector(indices=e.indices.tolist(), values=e.values.tolist())
+
+
+def upsert_products(client, name, df, embs: dict[str, np.ndarray], sparse: list | None = None,
+                    batch_size: int = 256) -> None:
     for i in range(0, len(df), batch_size):
         chunk = df.iloc[i:i + batch_size]
-        points = [
-            models.PointStruct(
-                id=int(idx),
-                vector={k: e[idx].tolist() for k, e in embs.items()},
-                payload={c: _py(r[c]) for c in PAYLOAD_COLS if c in r},
-            )
-            for idx, r in chunk.iterrows()
-        ]
+        points = []
+        for idx, r in chunk.iterrows():
+            vector = {k: e[idx].tolist() for k, e in embs.items()}
+            if sparse is not None:
+                vector[SPARSE] = _sparse(sparse[idx])
+            points.append(models.PointStruct(id=int(idx), vector=vector,
+                                             payload={c: _py(r[c]) for c in PAYLOAD_COLS if c in r}))
         client.upsert(collection_name=name, points=points)
     print("Points:", client.count(name).count)
 
 
-def ensure_collection(cfg: Config, client: QdrantClient, df: pd.DataFrame, embs: dict[str, np.ndarray]) -> None:
-    """Build the collection for this cache key unless it is already fully populated."""
+def ensure_collection(cfg: Config, client: QdrantClient, df: pd.DataFrame, embs: dict[str, np.ndarray],
+                      sparse_encoder) -> None:
+    """Build the collection for this cache key / index version unless it is already fully populated.
+    BM25 vectors are cheap (seconds), so they are computed here rather than cached."""
     if (client.collection_exists(cfg.collection) and not cfg.force_rebuild
             and client.count(cfg.collection).count == len(df)):
         print(f"✓ Qdrant collection '{cfg.collection}' already populated — skipping upsert")
         return
     init_collection(client, cfg.collection,
                     {"text": cfg.embed_dim, "image": cfg.embed_dim, "text_dense": cfg.text_dim}, recreate=True)
-    upsert_products(client, cfg.collection, df, embs)
+    sparse = embed_sparse(df["embedding_text"].tolist(), sparse_encoder)
+    upsert_products(client, cfg.collection, df, embs, sparse)
 
 
+def list_categories(client: QdrantClient, name: str) -> list[str]:
+    """Top-level categories present in the collection, most common first ('Uncategorized' excluded)."""
+    counts: dict[str, int] = {}
+    offset = None
+    while True:
+        pts, offset = client.scroll(name, limit=2048, offset=offset, with_payload=["main_category"])
+        for p in pts:
+            c = p.payload["main_category"]
+            counts[c] = counts.get(c, 0) + 1
+        if offset is None:
+            break
+    return [c for c, _ in sorted(counts.items(), key=lambda kv: -kv[1]) if c != "Uncategorized"]
+
+
+# ----------------------------------------------------------------------------- low-level search
 def build_filter(category: str | None = None, min_price: float | None = None,
                  max_price: float | None = None) -> models.Filter | None:
     """Metadata filter on the top-level category and price. Note: price includes imputed values."""
@@ -70,31 +102,32 @@ def build_filter(category: str | None = None, min_price: float | None = None,
     return models.Filter(must=must) if must else None
 
 
-def search(client, name, query_vec: np.ndarray, using: str, k: int = 5,
-           flt: models.Filter | None = None) -> list[dict]:
-    """Generic search against one named vector ('text', 'image' or 'text_dense')."""
-    res = client.query_points(collection_name=name, query=query_vec.tolist(),
-                              using=using, limit=k, query_filter=flt, with_payload=True)
+def _hits(res) -> list[dict]:
     return [{"score": p.score, **p.payload} for p in res.points]
 
 
-def search_by_text(client, name, query: str, model, processor, k: int = 5,
-                   using: str = "image", **filters) -> list[dict]:
-    """CLIP text query. Default searches image vectors (cross-modal); try using='text' too."""
-    return search(client, name, embed_texts([query], model, processor)[0], using, k, build_filter(**filters))
+def search(client, name, query_vec, using: str, k: int = 5,
+           flt: models.Filter | None = None) -> list[dict]:
+    """Search one named vector ('text', 'image', 'text_dense', or the sparse 'bm25')."""
+    q = query_vec if isinstance(query_vec, models.SparseVector) else np.asarray(query_vec).tolist()
+    res = client.query_points(collection_name=name, query=q, using=using, limit=k,
+                              query_filter=flt, with_payload=True)
+    return _hits(res)
 
 
-def search_by_image(client, name, image, model, processor, k: int = 5,
-                    using: str = "image", **filters) -> list[dict]:
-    return search(client, name, embed_images([image], model, processor)[0], using, k, build_filter(**filters))
+def search_fused(client, name, branches: list[tuple], k: int = 5, candidates: int = 30,
+                 flt: models.Filter | None = None) -> list[dict]:
+    """Reciprocal Rank Fusion of several (query_vec, using) branches, each fetching `candidates` hits."""
+    prefetch = [models.Prefetch(query=q if isinstance(q, models.SparseVector) else np.asarray(q).tolist(),
+                                using=u, limit=candidates, filter=flt)
+                for q, u in branches]
+    res = client.query_points(collection_name=name, prefetch=prefetch,
+                              query=models.FusionQuery(fusion=models.Fusion.RRF),
+                              limit=k, query_filter=flt, with_payload=True)
+    return _hits(res)
 
 
-def search_dense(client, name, query: str, encoder, k: int = 5, **filters) -> list[dict]:
-    """Text→text search with the dedicated text embedder."""
-    return search(client, name, embed_dense([query], encoder)[0], "text_dense", k, build_filter(**filters))
-
-
-def rerank(query: str, hits: list[dict], reranker, top_n: int = 5) -> list[dict]:
+def rerank_hits(query: str, hits: list[dict], reranker, top_n: int = 5) -> list[dict]:
     """Re-score (query, product_text) pairs with the cross-encoder and keep the best top_n."""
     if not hits:
         return hits
@@ -104,12 +137,75 @@ def rerank(query: str, hits: list[dict], reranker, top_n: int = 5) -> list[dict]
     return sorted(hits, key=lambda h: h["rerank_score"], reverse=True)[:top_n]
 
 
-def search_products(client, name, query: str, encoder, reranker=None, k: int = 5,
-                    candidates: int = 20, **filters) -> list[dict]:
-    """Text search: fetch `candidates` dense hits, then rerank down to k (if a reranker is given)."""
-    if reranker is None:
-        return search_dense(client, name, query, encoder, k, **filters)
-    return rerank(query, search_dense(client, name, query, encoder, candidates, **filters), reranker, k)
+# ----------------------------------------------------------------------------- Retriever
+@dataclass
+class Retriever:
+    """Everything needed to search the catalog. Shared by the RAG chain, the evaluation,
+    and (later) the agent / MCP tools."""
+    client: QdrantClient
+    collection: str
+    clip_model: object
+    clip_processor: object
+    text_encoder: object
+    sparse_encoder: object
+    reranker: object = None
+    candidates: int = 30
+    default_mode: str = "hybrid"
+    default_rerank: bool = True
+
+    @classmethod
+    def from_config(cls, cfg: Config, client: QdrantClient, models_: dict) -> "Retriever":
+        return cls(client=client, collection=cfg.collection, candidates=cfg.candidates,
+                   default_mode=cfg.retrieval_mode, default_rerank=cfg.rerank,
+                   **{k: models_[k] for k in ("clip_model", "clip_processor", "text_encoder",
+                                              "sparse_encoder", "reranker")})
+
+    # --- query encoders
+    def _clip_text(self, text: str) -> np.ndarray:
+        return embed_texts([text], self.clip_model, self.clip_processor)[0]
+
+    def _dense(self, text: str) -> np.ndarray:
+        return embed_dense([text], self.text_encoder)[0]
+
+    def _bm25(self, text: str) -> models.SparseVector:
+        return _sparse(embed_sparse_query(text, self.sparse_encoder))
+
+    # --- search
+    def text(self, query: str, k: int = 5, mode: str | None = None, rerank: bool | None = None,
+             **filters) -> list[dict]:
+        """Text search. mode: 'clip' (CLIP text→image), 'clip_text' (CLIP text→text), 'dense' (MiniLM),
+        'bm25', or 'hybrid' (dense + BM25 fused with RRF). With rerank, `candidates` hits are
+        fetched and the cross-encoder keeps the best k. filters: category / min_price / max_price."""
+        mode = mode or self.default_mode
+        rerank_ = self.default_rerank if rerank is None else rerank
+        rerank_ = rerank_ and self.reranker is not None
+        n = self.candidates if rerank_ else k
+        flt = build_filter(**filters)
+        c, name = self.client, self.collection
+        if mode == "clip":
+            hits = search(c, name, self._clip_text(query), "image", n, flt)
+        elif mode == "clip_text":
+            hits = search(c, name, self._clip_text(query), "text", n, flt)
+        elif mode == "dense":
+            hits = search(c, name, self._dense(query), "text_dense", n, flt)
+        elif mode == "bm25":
+            hits = search(c, name, self._bm25(query), SPARSE, n, flt)
+        elif mode == "hybrid":
+            hits = search_fused(c, name, [(self._dense(query), "text_dense"), (self._bm25(query), SPARSE)],
+                                n, self.candidates, flt)
+        else:
+            raise ValueError(f"mode must be one of {TEXT_MODES}, got {mode!r}")
+        return rerank_hits(query, hits, self.reranker, k) if rerank_ else hits
+
+    def image(self, image, k: int = 5, text_hint: str | None = None, hint_weight: float = 0.3,
+              **filters) -> list[dict]:
+        """Image search on the CLIP image vectors. With a text_hint ('but in red'), the query is the
+        normalized sum of the image embedding and hint_weight × the CLIP text embedding of the hint."""
+        q = embed_images([image], self.clip_model, self.clip_processor)[0]
+        if text_hint:
+            q = q + hint_weight * self._clip_text(text_hint)
+            q = q / np.linalg.norm(q)
+        return search(self.client, self.collection, q, "image", k, build_filter(**filters))
 
 
 def show_hits(title: str, hits: list[dict]) -> None:

@@ -9,6 +9,7 @@ python-dotenv
 torch
 transformers
 sentence-transformers
+fastembed
 qdrant-client>=1.10
 langchain
 langchain-core
