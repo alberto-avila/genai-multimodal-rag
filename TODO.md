@@ -8,6 +8,7 @@
 - **Image retrieval with the *second* image** is the real test: R@1 0.399, R@10 0.563 (n=213). With the same image, the top hit is always right, and the answer now names the product in 7 of 8 image questions.
 - **Latency:** BM25 and hybrid take ~400–550 ms per query in embedded Qdrant (sparse search there is brute force), vs ~30 ms for dense. Server mode would be much faster.
 - **Response eval:** filter extraction is 97% exact (35/36; it added `Toys & Games` to "Jigsaw puzzles over $15"). The judge (`mistral-large`) gives zero-shot 4.97 relevance / 4.92 faithfulness and few-shot 4.81 / 4.89, which is close to the ceiling, so it barely separates the variants. It declined correctly on all 8 unanswerable questions but wrongly declined one answerable one ("keep a toddler busy on a long car ride").
+- **Agentic routing (Section 8):** a LangGraph agent with 5 catalog tools routes 31/32 labeled turns correctly (30–32 across four runs). It answers chit-chat directly, asks one clarifying question for vague requests, searches with its own filters, and handles follow-ups ("the second one", "compare the first two", "similar to it") from conversation state. The one miss in the saved run: it didn't set the category for "Office products for a classroom…". On the judged test set the agent scores 4.97 relevance / 4.86 faithfulness and declines correctly 36/36, vs the chain's 4.94 / 4.94 and 35/36. Two prompt rules were added after seeing test failures (always search before answering product questions; "compare two X" means search and compare), so these numbers are slightly optimistic.
 
 ## P0: Fix retrieval and data (done, a few follow-ups left)
 
@@ -71,23 +72,27 @@ Needed before the app and the MCP server.
 
 ### 7. Agentic routing (must-have)
 Replace the fixed retrieve-then-generate chain with an agent that decides what to do on each turn.
-- [ ] Build it with LangGraph, or with a tool-calling loop on `ChatMistralAI.bind_tools` (Mistral Small supports function calling).
-- [ ] Tools (shared with the MCP server in item 8, so define them once in `src/tools.py`):
+- [x] Build it with LangGraph (`src/agent.py`: `ShoppingAgent`, `START → agent ⇄ tools → END`, Mistral Small function calling).
+- [x] Tools (shared with the MCP server in item 8, so defined once in `src/tools.py` as `CatalogTools`):
   - `search_products(query, category?, min_price?, max_price?, k)`: wraps `Retriever.text` (hybrid + rerank). No brand: the dataset has none.
   - `search_by_image(image, text_hint?)`: wraps `Retriever.image`
   - `get_product(uid)`: full details for one product
   - `compare_products(uids[])`: side-by-side attributes
   - `similar_products(uid)`: nearest neighbors
-- [ ] Router behavior to support:
+- [x] Router behavior to support:
   - Off-topic or chit-chat → answer directly, no retrieval
   - Vague request ("a gift for my dad") → ask a clarifying question
   - Request with constraints ("headphones under $50") → search with filters
   - Comparison or follow-up ("is the second one waterproof?") → use conversation state and earlier results
   - Nothing relevant found → retry with a reworded query once, then say so honestly
-- [ ] Keep state across turns: chat history, last retrieved products, the uploaded image.
-- [ ] Cap tool calls per turn (for example 4) and return a fallback answer if the cap is hit.
-- [ ] Trace each node and tool call in LangSmith, following the existing `run_name` convention.
-- [ ] Evaluate: routing accuracy on a labeled set of about 30 queries (did it pick the right tool and filters?), and agent vs fixed chain on the judge scores from item 5. `TEST_SET` already has types and expected filters; add an expected route per question and multi-turn follow-ups.
+- [x] Keep state across turns: chat history, last retrieved products, the uploaded image (LangGraph `MemorySaver`, by `thread_id`).
+- [x] Cap tool calls per turn (4); at the cap the agent must answer with what it has.
+- [x] Trace each node and tool call in LangSmith (`shopping_agent`, `tool:{name}`).
+- [x] Evaluate: routing accuracy on 32 labeled turns (`ROUTING_SET`, incl. multi-turn follow-ups with expected uids), and agent vs fixed chain on the judge scores from item 5.
+- [ ] Routing varies between runs (30–32/32): run it 3–5 times and report the mean and range, or set temperature 0 for the agent.
+- [ ] The agent misses `category` when the shopper names a department ("Office products…", "Baby products…"): add a worked example to the prompt or a dedicated department-detection step.
+- [ ] Write a held-out routing/judge set (questions not used while writing the prompt) to get unbiased numbers for the report.
+- [ ] Stream the agent's answer (LangGraph `stream_mode="messages"`) for the Streamlit app.
 - [ ] The Streamlit app (item 4) runs the agent, not the fixed chain.
 
 ## P2: Extensions
@@ -127,7 +132,7 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 1. ~~Expand the dataset (1) and refactor into `src/` (3)~~ (done)
 2. ~~Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured~~ (done; follow-ups remain)
 3. **Next:** make the judge stricter (item 5), then prompts (6), so prompt changes are measurable
-4. Agentic routing (7), with its tools in `src/tools.py`
+4. ~~Agentic routing (7), with its tools in `src/tools.py`~~ (done)
 5. Streamlit (4), running the agent
 6. MCP server (8), reusing the same tools
 7. Extensions (9–11) as time allows

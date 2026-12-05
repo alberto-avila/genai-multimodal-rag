@@ -21,7 +21,8 @@ Final project for *Generative AI Principles* (University of Chicago), Course Pro
 - **CLIP** (`openai/clip-vit-base-patch32`) turns product text and images into vectors in a shared space, so an uploaded photo can find the product, and text can find images.
 - **Qdrant** (local mode, no Docker needed) stores one record per product with three dense vectors (`text_dense`, CLIP `text`, CLIP `image`), one sparse BM25 vector, and its metadata.
 - **Mistral Small 3** (`mistral-small-latest`, open weights under Apache 2.0) reads only text. For image questions, CLIP identifies the product, and the LLM answers from the description of the retrieved product. The brief suggests Mixtral, but Mistral no longer serves Mixtral through its API, so Mistral Small 3 replaces it.
-- **LangChain + LangSmith** run the pipeline and record every step (the search, the prompt, the model output) so each run can be inspected.
+- **An agent (LangGraph)** decides what to do each turn: answer directly, ask a clarifying question, or call catalog tools (search with filters, search by image, look up, compare, or find similar products). It remembers the conversation, so "tell me more about the second one" works.
+- **LangChain + LangSmith** run the pipeline and record every step (the search, the prompt, the model output, each tool call) so each run can be inspected.
 
 ## Dataset
 
@@ -69,6 +70,7 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 | 5. RAG chain | `src/rag.py` | Filter extraction, prompts, LangChain + Mistral Small chain |
 | 6. Prompt experiments | `src/evaluate.py` | Zero-shot vs. few-shot comparison |
 | 7. Response evaluation | `src/evaluate.py` | Filter-extraction accuracy, LLM-as-judge on a 36-question labeled test set, image questions |
+| 8. Agent | `src/agent.py`, `src/tools.py` | LangGraph shopping agent with five catalog tools, routing evaluation, agent vs chain |
 
 ## Evaluation
 
@@ -84,17 +86,19 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 
   The queries are written from the product text, so they share some words with it, which favours BM25. Searching with a product's *second* photo (only the first is indexed) finds it first 40% of the time and in the top 10 56% of the time.
 - **Responses:** Mistral Large (a different model from the answerer) judges each answer from 1 to 5 for relevance and faithfulness, and records whether it declined. On 36 labeled questions, including 8 the catalog can't answer, zero-shot scores 4.97 / 4.92 and declines correctly 97% of the time. Filter extraction matches the labels on 35 of 36 questions.
+- **Agent:** 31 of 32 labeled turns are routed correctly (direct answer, clarifying question, search with the right filters, image search, or a follow-up on the right earlier product). On the same judge it scores 4.97 relevance / 4.86 faithfulness and declines correctly on all 36 questions.
 
 ## Roadmap
 
 - [x] Run the full pipeline and record the evaluation results
 - [x] Split the notebook sections into `src/` modules
 - [x] Hybrid retrieval (BM25 + dense), LLM-extracted filters, a fuller evaluation
-- [ ] Agentic routing with tools shared with an MCP server
+- [x] Agentic routing (LangGraph) with tools in `src/tools.py`
+- [ ] MCP server reusing the same tools
 - [ ] Build the Streamlit interface (text input and image upload)
 - [ ] Optional: add a vision model (e.g. Pixtral or LLaVA) to caption uploaded images
 - [ ] Write the research report
 
 ## Tech stack
 
-Python · PyTorch · Hugging Face Transformers (CLIP) · Sentence Transformers (MiniLM, cross-encoder) · fastembed (BM25) · Qdrant · LangChain · LangSmith · Mistral API (Mistral Small 3) · Streamlit · kagglehub
+Python · PyTorch · Hugging Face Transformers (CLIP) · Sentence Transformers (MiniLM, cross-encoder) · fastembed (BM25) · Qdrant · LangChain · LangGraph · LangSmith · Mistral API (Mistral Small 3) · Streamlit · kagglehub

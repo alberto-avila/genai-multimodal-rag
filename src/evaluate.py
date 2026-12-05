@@ -268,6 +268,110 @@ def evaluate_image_answers(chain, df: pd.DataFrame, n: int = 8, seed: int = 0,
     return pd.DataFrame(rows)
 
 
+# ----------------------------------------------------------------------------- Section 8: agent
+def evaluate_agent_responses(agent, test_set: list[dict], cfg: Config) -> pd.DataFrame:
+    """Same judge and decline check as `evaluate_responses`, for the agent (one fresh thread per
+    question). The judge's context is the agent's tool outputs for that turn."""
+    rows = []
+    for t in test_set:
+        out = agent.chat(t["question"], thread_id=agent.new_thread())
+        context = "\n\n".join(out["context"]) or "(no tools were called)"
+        scores = judge_response(t["question"], context, out["answer"], cfg)
+        should = t["type"] in SHOULD_DECLINE
+        rows.append({"question": t["question"], "type": t["type"], "answer": out["answer"],
+                     "tools": [x["tool"] for x in out["trace"]], **scores,
+                     "decline_ok": bool(scores.get("declined")) == should})
+    return pd.DataFrame(rows)
+
+
+# Routing labels. route: direct (no tools) | clarify (no tools, asks a question) | search (search_products
+# first, with `filters`) | image (search_by_image) | lookup (`tool` on earlier results `ref`, 1-based,
+# without a new search) | context (answer from earlier results: no new search).
+# Each conversation runs in its own thread; `image` is a row index into the catalog.
+_SEARCH = [(t["question"], t.get("filters", {})) for t in TEST_SET if t["type"] == "filtered"] + [
+    ("Do you have any LEGO Star Wars sets?", {}),
+    ("A birthday gift for a 5-year-old who loves dinosaurs.", {}),
+]
+ROUTING_SET = (
+    [[{"message": m, "route": "direct"}] for m in [
+        "hi!", "thanks, that's all for now", "What can you help me with?",
+        "Can you book me a flight to Chicago?", "What's the weather like today?", "Tell me a joke."]]
+    + [[{"message": m, "route": "clarify"}] for m in [
+        "I need a gift.", "What should I buy?", "Can you recommend something?",
+        "I'm looking for something nice.", "Help me find a present."]]
+    + [[{"message": m, "route": "search", "filters": f}] for m, f in _SEARCH]
+    + [[{"message": "What is this?", "image": i, "route": "image"}] for i in (5, 100, 2000)]
+    + [
+        [{"message": "Show me LEGO sets under $50", "route": "search", "filters": {"max_price": 50}},
+         {"message": "Tell me more about the second one", "route": "lookup", "tool": "get_product", "ref": [2]},
+         {"message": "Compare the first two", "route": "lookup", "tool": "compare_products", "ref": [1, 2]}],
+        [{"message": "Show me drones with a camera", "route": "search", "filters": {}},
+         {"message": "Which of these is the cheapest?", "route": "context"},
+         {"message": "Show me things that look similar to the third one", "route": "lookup",
+          "tool": "similar_products", "ref": [3]}],
+        [{"message": "What is this?", "image": 300, "route": "image"},
+         {"message": "Tell me more about the first result", "route": "lookup", "tool": "get_product", "ref": [1]}],
+    ]
+)
+FILTER_KEYS = ("category", "min_price", "max_price")
+
+
+def _route_ok(turn: dict, out: dict, prev_products: list[dict]) -> tuple[str, bool]:
+    """(actual route, correct?) for one agent turn."""
+    tools = [x["tool"] for x in out["trace"]]
+    route = turn["route"]
+    if not tools:
+        actual = "clarify" if out["answer"].rstrip().endswith("?") else "direct"
+    elif tools[0] == "search_products":
+        actual = "search"
+    elif tools[0] == "search_by_image":
+        actual = "image"
+    else:
+        actual = "lookup"
+
+    if route == "direct":
+        return actual, not tools
+    if route == "clarify":
+        return actual, not tools and "?" in out["answer"]
+    if route == "search":
+        if actual != "search":
+            return actual, False
+        args = out["trace"][0]["args"]
+        got = {k: (float(args[k]) if k != "category" else args[k]) for k in FILTER_KEYS if args.get(k) is not None}
+        want = {k: (float(v) if k != "category" else v) for k, v in turn.get("filters", {}).items()}
+        return actual, got == want
+    if route == "image":
+        return actual, actual == "image"
+    if route == "context":
+        return actual, "search_products" not in tools and "search_by_image" not in tools
+    if route == "lookup":
+        want = [prev_products[i - 1]["uid"] for i in turn["ref"] if i <= len(prev_products)]
+        call = next((x for x in out["trace"] if x["tool"] == turn["tool"]), None)
+        if call is None or "search_products" in tools:
+            return actual, False
+        a = call["args"]
+        got = a.get("uids") or [a.get("uid")]
+        return actual, list(got) == want
+    raise ValueError(route)
+
+
+def eval_routing(agent, df: pd.DataFrame, routing_set: list[list[dict]] = ROUTING_SET) -> pd.DataFrame:
+    """Run every labeled conversation through the agent; one row per turn with the expected and
+    actual route, the tools called, and whether the route (and its filters / uids) was right."""
+    rows = []
+    for conv in routing_set:
+        thread, products = agent.new_thread(), []
+        for turn in conv:
+            image = df["image_path"].iloc[turn["image"]] if "image" in turn else None
+            out = agent.chat(turn["message"], image=image, thread_id=thread)
+            actual, ok = _route_ok(turn, out, products)
+            rows.append({"message": turn["message"], "expected": turn["route"], "actual": actual, "correct": ok,
+                         "tools": [(x["tool"], x["args"]) for x in out["trace"]],
+                         "answer": out["answer"][:200]})
+            products = out["products"]
+    return pd.DataFrame(rows)
+
+
 def compare_prompt_modes(questions: list[str], chains: dict) -> pd.DataFrame:
     """Side-by-side answers for a few questions, one column per chain."""
     rows = []
