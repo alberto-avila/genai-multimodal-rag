@@ -9,7 +9,7 @@
 - **Latency:** BM25 and hybrid take ~400–550 ms per query in embedded Qdrant (sparse search there is brute force), vs ~30 ms for dense. Server mode would be much faster.
 - **Response eval:** filter extraction is 97% exact (35/36; it added `Toys & Games` to "Jigsaw puzzles over $15"). The judge (`mistral-large`) gives zero-shot 4.97 relevance / 4.92 faithfulness and few-shot 4.81 / 4.89, which is close to the ceiling, so it barely separates the variants. It declined correctly on all 8 unanswerable questions but wrongly declined one answerable one ("keep a toddler busy on a long car ride").
 
-## P0: Fix retrieval and data (everything else depends on these)
+## P0: Fix retrieval and data (done, a few follow-ups left)
 
 ### 1. Expand the dataset for more product variety
 Decision (2026-12-04): stay with the Amazon Product Dataset 2020 only (same as the Applied Gen AI project) and use the whole file instead of a 5k sample. Category balance stays the same: still about two-thirds toys.
@@ -17,7 +17,7 @@ Decision (2026-12-04): stay with the Amazon Product Dataset 2020 only (same as t
 - [x] Reuse the cleaning from the Applied Gen AI project: price parsing (ranges → midpoint) with category-mean imputation, `main_category` / `category_path` split, `|` bullets → sentences. Also strip the "Make sure this fits…" boilerplate.
 - [x] Keep all image URLs (`image_urls`), not just the first, for evaluation (see item 5) and a gallery view in the UI.
 - [x] Add a dataset version / hash to the cache key (`cfg.cache_key`, bump `DATA_VERSION`).
-- [ ] Fix the "Uncategorized" category (830 products): take it from the title, or classify it with CLIP zero-shot.
+- [ ] Fix the "Uncategorized" category (827 products): take it from the title, or classify it with CLIP zero-shot. This matters for category filters: those products can never match one.
 - [ ] ~~Add a second source (ABO / Amazon Reviews 2023), stratified sampling, unified schema~~: dropped for now.
 
 ### 2. Implement hybrid RAG
@@ -25,10 +25,12 @@ Decision (2026-12-04): stay with the Amazon Product Dataset 2020 only (same as t
 - [x] Add a **sparse/BM25 vector** in Qdrant (fastembed `Qdrant/bm25`, `Modifier.IDF`) to catch exact matches on brands, model numbers and sizes.
 - [x] Combine results with Qdrant's Query API (`prefetch` plus `FusionQuery(fusion=RRF)`). This works in local mode.
 - [x] **Metadata filters:** the LLM pulls price and category out of the question ("headphones under $50") and turns them into Qdrant `Filter`s (97% exact on the test set). The dataset has no brand.
-- [x] **Reranker:** fetch the top 20 and rerank with a cross-encoder (`ms-marco-MiniLM-L-6-v2`) before sending the top 5 to the LLM. Try `bge-reranker-base` in the ablation.
+- [x] **Reranker:** fetch the top 30 (`cfg.candidates`) and rerank with a cross-encoder (`ms-marco-MiniLM-L-6-v2`) before sending the top 5 to the LLM.
 - [x] **Image + text queries:** `Retriever.image(image, text_hint=...)` adds a weighted CLIP text vector. (Untested: tune `hint_weight` on a few real examples.)
 - [x] Ablation table (useful for the report): CLIP vs dense vs BM25 vs hybrid vs hybrid+rerank, with Recall@K, MRR, nDCG@10 and latency.
-- [ ] Try a stronger dense model (`bge-small-en-v1.5`) and reranker (`bge-reranker-base`) in the ablation; dense is the weak branch of the hybrid.
+- [ ] Try a stronger dense model (`bge-small-en-v1.5`) and reranker (`bge-reranker-base`) in the ablation; dense is the weak branch of the hybrid (hybrid without rerank loses to BM25 alone).
+- [ ] Try weighting the fusion instead of plain RRF, or a larger prefetch, and compare in the ablation.
+- [ ] Tune `hint_weight` for image + text queries on a few real examples ("this but in pink").
 
 ## P1: Required deliverables
 
@@ -41,8 +43,9 @@ Needed before the app and the MCP server.
 - [ ] Chat interface (`st.chat_message`) with text input and image upload.
 - [ ] Product cards showing the image, title, price, score and a link.
 - [ ] **Conversation memory** with query rewriting, so "is the second one waterproof?" works. Right now the chain is single-turn, but the brief calls for conversational AI.
-- [ ] Sidebar controls: zero-/few-shot, `top_k`, retrieval mode (CLIP / hybrid), category and price filters.
-- [ ] Cache the CLIP model and the Qdrant client with `@st.cache_resource`. Stream the LLM's output.
+- [ ] Sidebar controls: zero-/few-shot, `top_k`, retrieval mode (`Retriever` modes: clip / dense / bm25 / hybrid, rerank on/off), category and price filters (overriding the LLM-extracted ones).
+- [ ] Cache `load_models(cfg)`, the Qdrant client and the `Retriever` with `@st.cache_resource`. Stream the LLM's output.
+- [ ] Show the filters the LLM extracted, so the user can see why results were narrowed.
 - [ ] Show the LangSmith trace link or the retrieved context in an expander.
 - [ ] Optional: deploy on Streamlit Community Cloud or Hugging Face Spaces. Embedded Qdrant only works there if the data ships with the app; otherwise use Qdrant Cloud's free tier.
 
@@ -55,20 +58,23 @@ Needed before the app and the MCP server.
 - [x] Add MRR and nDCG@10 next to Recall@K.
 - [x] Grow the test set to 30–50 questions (`TEST_SET`, 36 labeled): product details, comparisons, recommendations, filters, and questions the catalog can't answer. Image identification is checked separately on 8 products.
 - [x] Use a **different judge model** (`mistral-large-latest`).
-- [ ] The judge scores are near the ceiling (4.8–5.0): check it against 20 answers graded by hand, or use a stricter rubric. There's a `.deepeval/` folder already; DeepEval or RAGAS would add faithfulness, answer relevancy and context precision metrics.
+- [ ] The judge scores are near the ceiling (4.8–5.0): check it against 20 answers graded by hand, or use a stricter rubric. Do this **before** item 6, or the prompt comparison won't show differences. There's a `.deepeval/` folder already; DeepEval or RAGAS would add faithfulness, answer relevancy and context precision metrics.
+- [ ] Add image questions to the judged test set (now only checked for top-1 and name), and image + text-hint questions.
 - [ ] Upload the test set as a LangSmith dataset and run experiments there, so prompt and retrieval variants are compared side by side.
 
 ### 6. Prompt engineering
-- [ ] Fill in the few-shot TODO: add comparison, image-identification and not-in-context examples.
+- [x] Image queries: the context now says [1] is the closest visual match, so the LLM describes the uploaded product (7 of 8 answers name it).
+- [ ] Replace the one few-shot example (an Echo Dot, which isn't in the catalog and uses a `Brand:` field the data doesn't have) with catalog-style examples: comparison, image identification, not-in-context, and a partial match.
+- [ ] Stop false declines: "something to keep a toddler busy on a long car ride" was declined although suitable toys were retrieved. The prompt should allow recommending close matches and saying how they fit.
 - [ ] Ask for answers in a fixed format that cites products by name or ID, so faithfulness can be checked.
-- [ ] Compare zero-shot vs few-shot vs chain-of-thought, with judge scores, for the report.
+- [ ] Compare zero-shot vs few-shot vs chain-of-thought, with judge scores, for the report. So far zero-shot (4.97 / 4.92) edges out few-shot (4.81 / 4.89), but the judge is near the ceiling (see item 5).
 
 ### 7. Agentic routing (must-have)
 Replace the fixed retrieve-then-generate chain with an agent that decides what to do on each turn.
 - [ ] Build it with LangGraph, or with a tool-calling loop on `ChatMistralAI.bind_tools` (Mistral Small supports function calling).
 - [ ] Tools (shared with the MCP server in item 8, so define them once in `src/tools.py`):
-  - `search_products(query, category?, min_price?, max_price?, brand?, k)`: hybrid search with filters
-  - `search_by_image(image, text_hint?)`: CLIP image search, optionally combined with text
+  - `search_products(query, category?, min_price?, max_price?, k)`: wraps `Retriever.text` (hybrid + rerank). No brand: the dataset has none.
+  - `search_by_image(image, text_hint?)`: wraps `Retriever.image`
   - `get_product(uid)`: full details for one product
   - `compare_products(uids[])`: side-by-side attributes
   - `similar_products(uid)`: nearest neighbors
@@ -81,13 +87,13 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [ ] Keep state across turns: chat history, last retrieved products, the uploaded image.
 - [ ] Cap tool calls per turn (for example 4) and return a fallback answer if the cap is hit.
 - [ ] Trace each node and tool call in LangSmith, following the existing `run_name` convention.
-- [ ] Evaluate: routing accuracy on a labeled set of about 30 queries (did it pick the right tool and filters?), and agent vs fixed chain on the judge scores from item 5.
+- [ ] Evaluate: routing accuracy on a labeled set of about 30 queries (did it pick the right tool and filters?), and agent vs fixed chain on the judge scores from item 5. `TEST_SET` already has types and expected filters; add an expected route per question and multi-turn follow-ups.
 - [ ] The Streamlit app (item 4) runs the agent, not the fixed chain.
 
 ## P2: Extensions
 
 ### 8. MCP server for the Amazon products (`mcp_server.py`, Python `mcp` SDK / FastMCP)
-- [ ] Tools: `search_products(query, category?, max_price?, k)`, `search_by_image(image_path|url)`, `get_product(uid)`, `compare_products(uids[])`, `list_categories()`.
+- [ ] Tools: `search_products(query, category?, min_price?, max_price?, k)`, `search_by_image(image_path|url)`, `get_product(uid)`, `compare_products(uids[])`, `list_categories()` (exists in `src/vectordb.py`).
 - [ ] Resources: `product://{uid}` returning the full product text and image URL.
 - [ ] Expose the same tools as the agent (item 7) from `src/tools.py` rather than copying them.
 - [ ] Demo: connect it to Claude Desktop or Claude Code and show an agent shopping the catalog. Optionally, the Streamlit app could call it too.
@@ -111,16 +117,16 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 ## P3: Engineering and the report
 
 - [ ] **12. Reproducibility:** pin versions in `requirements.txt` (transformers 5 has already broken things once), add a `Makefile` or `scripts/build_index.py`, and add a small smoke test (index 50 products, run one query).
-- [ ] **13. Guardrails:** off-topic and prompt-injection handling (product descriptions are untrusted text placed in the prompt), and a fallback message when the API fails.
-- [ ] **14. Speed and cost tracking:** measure retrieval and LLM time, token cost per query from LangSmith, and embedding throughput on CPU vs GPU.
-- [ ] **15. Error analysis:** collect 10–20 failure cases (like the hoverboard result) and sort them into retrieval misses, CLIP truncation, wrong category, or hallucination. This makes strong report material.
-- [ ] **16. Report and README:** architecture diagram (updated for hybrid retrieval, the agent and MCP), dataset statistics before and after expansion, ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
+- [ ] **13. Guardrails:** prompt-injection handling (product descriptions are untrusted text placed in the prompt) and a fallback message when the API fails. The bot already declines off-topic and not-in-catalog questions (8/8 in the test set). The judged run hit one Mistral read timeout, which the client retried.
+- [ ] **14. Speed and cost tracking:** retrieval latency per mode is in the ablation table (dense ~30 ms, hybrid + rerank ~550 ms in embedded Qdrant). Still to do: LLM time and token cost per query from LangSmith, embedding throughput on CPU vs GPU, and hybrid latency in Qdrant server mode.
+- [ ] **15. Error analysis:** collect 10–20 failure cases and sort them into retrieval misses, CLIP truncation, wrong category, catalog gaps, false declines, or hallucination. Candidates so far: CLIP text→image returning a hoverboard for "wireless bluetooth headphones", the headphones catalog gap, the false decline on the car-ride question, the extra `Toys & Games` filter on "Jigsaw puzzles over $15", and the shopper queries that miss in the ablation. This makes strong report material.
+- [ ] **16. Report and README:** architecture diagram (the README has one for hybrid retrieval; update it for the agent and MCP), dataset statistics before and after expansion (5k sample → 9,975 products), ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
 
 ## Suggested order
 
-1. Expand the dataset (1) and refactor into `src/` (3)
-2. Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured
-3. Prompts (6)
+1. ~~Expand the dataset (1) and refactor into `src/` (3)~~ (done)
+2. ~~Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured~~ (done; follow-ups remain)
+3. **Next:** make the judge stricter (item 5), then prompts (6), so prompt changes are measurable
 4. Agentic routing (7), with its tools in `src/tools.py`
 5. Streamlit (4), running the agent
 6. MCP server (8), reusing the same tools
