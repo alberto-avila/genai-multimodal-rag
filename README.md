@@ -64,7 +64,27 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 streamlit run app.py
 ```
 
-The app needs the Qdrant index, so run notebook Sections 1–3 once first. Embedded Qdrant allows only one process at a time, so stop the notebook kernel before starting the app. You can type a question or attach a photo. By default the agent answers: you see each tool call it makes, the answer as it streams, and product cards with the image, price and a link. The sidebar switches to the fixed chain and sets the search mode, reranking, `top_k`, zero- or few-shot prompting, and category and price filters that override the ones the LLM extracts.
+The app needs the Qdrant index, so run notebook Sections 1–3 once first. It reaches the catalog through the MCP server (below) and starts it if it isn't running; the first start takes about a minute while the models load. Embedded Qdrant allows only one process at a time, so stop the notebook kernel before starting the app, and stop the server (`logs/mcp_server.out` has its output) before running the notebook again. You can type a question, record one with the microphone, or attach a photo. Spoken questions get a short spoken reply (a local Piper voice); the sidebar can turn that off or on for every answer. By default the agent answers: you see each tool call it makes, the answer as it streams, and product cards with the image, price and a link. The sidebar switches to the fixed chain and sets the search mode, reranking, `top_k`, zero- or few-shot prompting, and category and price filters that override the ones the LLM extracts.
+
+### MCP server
+
+```bash
+python mcp_server.py          # http://127.0.0.1:8000/mcp
+python test_mcp_client.py     # smoke test + parity check (stop the server first; the script starts its own)
+```
+
+`mcp_server.py` exposes the catalog over the Model Context Protocol (official Python SDK, streamable HTTP). It is a thin layer over the same `CatalogTools` the agent uses:
+
+| Tool / resource | What it does |
+|---|---|
+| `search_products(query, category?, min_price?, max_price?, k)` | Hybrid search with filters |
+| `search_by_image(image_base64 \| image_path \| image_url, text_hint?, k)` | CLIP image search; says whether the top hit is an exact match |
+| `get_product(uid)`, `compare_products(uids)`, `similar_products(uid, k)` | Details, side by side, visual neighbours |
+| `list_categories()` | Department names for the `category` filter |
+| `retrieve(...)`, `retrieve_by_image(...)` | Raw hits with full product text, for RAG chains |
+| `product://{uid}`, `catalog://categories` | Resources: the full stored product, the departments |
+
+Claude Code connects automatically through `.mcp.json` while the server is running, so you can ask Claude to shop the catalog with the same tools as the app's agent.
 
 ## Code structure
 
@@ -79,7 +99,9 @@ The app needs the Qdrant index, so run notebook Sections 1–3 once first. Embed
 | 6. Prompt experiments | `src/evaluate.py` | Zero-shot vs. few-shot comparison |
 | 7. Response evaluation | `src/evaluate.py` | Filter-extraction accuracy, LLM-as-judge on a 36-question labeled test set, image questions |
 | 8. Agent | `src/agent.py`, `src/tools.py` | LangGraph shopping agent with five catalog tools, routing evaluation, agent vs chain |
-| Chat app | `app.py` | Streamlit chat UI over the agent (or the fixed chain) |
+| 9. Voice | `src/speech.py` | Whisper speech-to-text, spoken summaries, Piper text-to-speech, WER |
+| Chat app | `app.py` | Streamlit chat UI over the agent (or the fixed chain), through the MCP server |
+| MCP | `mcp_server.py`, `src/mcp_client.py` | Catalog MCP server, and a client with the same interface as `CatalogTools` |
 
 ## Evaluation
 
@@ -94,8 +116,10 @@ The app needs the Qdrant index, so run notebook Sections 1–3 once first. Embed
   | **Hybrid + rerank** | **0.855** | **0.980** | **0.904** | 555 |
 
   The queries are written from the product text, so they share some words with it, which favours BM25. Searching with a product's *second* photo (only the first is indexed) finds it first 40% of the time and in the top 10 56% of the time.
-- **Responses:** Mistral Large (a different model from the answerer) judges each answer from 1 to 5 for relevance and faithfulness, and records whether it declined. On 36 labeled questions, including 8 the catalog can't answer, zero-shot scores 4.97 / 4.92 and declines correctly 97% of the time. Filter extraction matches the labels on 35 of 36 questions.
-- **Agent:** 31 of 32 labeled turns are routed correctly (direct answer, clarifying question, search with the right filters, image search, or a follow-up on the right earlier product). On the same judge it scores 4.97 relevance / 4.86 faithfulness and declines correctly on all 36 questions.
+- **Responses:** Mistral Large (a different model from the answerer) judges each answer from 1 to 5 for relevance and faithfulness, and records whether it declined. On 36 labeled questions, including 8 the catalog can't answer, zero-shot scores 4.92–4.97 / 4.86–4.92 across runs and declines correctly 97% of the time. Filter extraction matches the labels on 35 of 36 questions.
+- **Agent:** 31 of 32 labeled turns are routed correctly (direct answer, clarifying question, search with the right filters, image search, or a follow-up on the right earlier product). On the same judge it scores 4.86–4.97 relevance / 4.75–4.86 faithfulness across runs, about the same as the fixed chain, and declines correctly on 35–36 of 36 questions.
+- **Voice:** spoken by Piper and transcribed by Whisper, the 36 test questions come back with a 2.6% word error rate. Spoken replies average 18 words and 6.7 seconds (all under 15 s) and add about 0.9 s per answer.
+- **MCP:** through the MCP server, text searches return exactly the same products as in-process, with about 50 ms of overhead per call.
 
 ## Roadmap
 
@@ -103,11 +127,12 @@ The app needs the Qdrant index, so run notebook Sections 1–3 once first. Embed
 - [x] Split the notebook sections into `src/` modules
 - [x] Hybrid retrieval (BM25 + dense), LLM-extracted filters, a fuller evaluation
 - [x] Agentic routing (LangGraph) with tools in `src/tools.py`
-- [ ] MCP server reusing the same tools
+- [x] MCP server reusing the same tools (the app runs through it; Claude Code can connect)
+- [x] Voice input and output (Whisper, Piper)
 - [x] Streamlit chat app (text and image input, streamed answers, product cards)
 - [ ] Optional: add a vision model (e.g. Pixtral or LLaVA) to caption uploaded images
 - [ ] Write the research report
 
 ## Tech stack
 
-Python · PyTorch · Hugging Face Transformers (CLIP) · Sentence Transformers (MiniLM, cross-encoder) · fastembed (BM25) · Qdrant · LangChain · LangGraph · LangSmith · Mistral API (Mistral Small 3) · Streamlit · kagglehub
+Python · PyTorch · Hugging Face Transformers (CLIP) · Sentence Transformers (MiniLM, cross-encoder) · fastembed (BM25) · Qdrant · LangChain · LangGraph · LangSmith · MCP (FastMCP) · Whisper · Piper · Mistral API (Mistral Small 3) · Streamlit · kagglehub

@@ -4,6 +4,9 @@
 # Data (large / regenerable)
 data/
 
+# Server logs (may contain queries)
+logs/
+
 # Python
 __pycache__/
 *.py[cod]

@@ -16,5 +16,8 @@ langchain-core
 langchain-mistralai
 langgraph
 langsmith
-streamlit>=1.66   # app.py uses step/compact expanders and chat_input file upload
+mcp>=1.27,<2       # FastMCP server + client (2.0 renames FastMCP to MCPServer)
+streamlit>=1.66   # app.py uses step/compact expanders and chat_input file/audio input
+piper-tts         # local text-to-speech (voice downloaded to data/voices on first use)
+gTTS              # online text-to-speech fallback (Config.tts_engine = "gtts")
 kagglehub

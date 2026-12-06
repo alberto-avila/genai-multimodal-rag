@@ -24,6 +24,7 @@ class Config:
     force_rebuild: bool = False                                # True = ignore all caches
     image_dir: Path = Path("data/images")
     qdrant_path: Path = Path("data/qdrant")                   # local on-disk mode, no Docker
+    qdrant_url: str | None = None                              # set (e.g. "http://localhost:6333") to use a Qdrant server instead
 
     # Data
     sample_size: int | None = None                             # None = whole file (~10k products)
@@ -53,6 +54,17 @@ class Config:
     top_k: int = 5
     judge_model: str = "mistral-large-latest"                  # different model from the answerer
 
+    # Speech (src/speech.py). Both run locally; gTTS is an online fallback.
+    asr_model: str = "openai/whisper-small.en"                 # Whisper via transformers (base.en misheard prices)
+    tts_engine: str = "piper"                                  # piper (local, open-source) | gtts (Google, online)
+    tts_voice: str = "en_US-lessac-medium"                     # Piper voice, downloaded to voice_dir on first use
+    voice_dir: Path = Path("data/voices")
+    spoken_max_words: int = 40                                 # spoken summaries stay under ~15 s
+
+    # MCP server (mcp_server.py, streamable HTTP). The app reaches the catalog through it.
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8000
+
     @property
     def cache_key(self) -> str:
         """Short hash of everything that changes the cached data."""
@@ -66,6 +78,10 @@ class Config:
     @property
     def collection(self) -> str:
         return f"{self.collection_prefix}_{self.cache_key}_{INDEX_VERSION}"
+
+    @property
+    def mcp_url(self) -> str:
+        return f"http://{self.mcp_host}:{self.mcp_port}/mcp"
 
 
 def load_config(**overrides) -> Config:

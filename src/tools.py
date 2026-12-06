@@ -89,11 +89,14 @@ class CatalogTools:
         return self._categories
 
     def search_products(self, query: str, category: str | None = None, min_price: float | None = None,
-                        max_price: float | None = None, k: int = 5) -> dict:
-        """Hybrid search (dense + BM25, reranked) with optional filters."""
+                        max_price: float | None = None, k: int = 5, mode: str | None = None,
+                        rerank: bool | None = None) -> dict:
+        """Hybrid search (dense + BM25, reranked) with optional filters. mode / rerank override the
+        Retriever defaults (the app's sidebar settings)."""
         if category and category not in self.list_categories():
             return {"results": [], "note": f"Unknown category {category!r}. Valid: {self.list_categories()}"}
-        hits = self.r.text(query, k, category=category, min_price=min_price, max_price=max_price)
+        hits = self.r.text(query, k, mode=mode, rerank=rerank, category=category,
+                           min_price=min_price, max_price=max_price)
         out = {"results": [summarize(h) for h in hits]}
         if not hits:
             out["note"] = "No products matched. Try fewer filters or different words."

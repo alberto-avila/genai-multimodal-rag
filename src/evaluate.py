@@ -1,5 +1,5 @@
-"""Sections 4, 6, 7: retrieval ablation (Recall@K, MRR, nDCG@10), filter extraction,
-prompt comparison, and LLM-as-judge on a labeled test set."""
+"""Sections 4, 6-9: retrieval ablation (Recall@K, MRR, nDCG@10), filter extraction,
+prompt comparison, LLM-as-judge on a labeled test set, agent routing, and voice (WER, spoken replies)."""
 import hashlib
 import json
 import time
@@ -380,4 +380,49 @@ def compare_prompt_modes(questions: list[str], chains: dict) -> pd.DataFrame:
         for mode, ch in chains.items():
             row[mode] = answer(ch, q)["answer"]
         rows.append(row)
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- Section 9: voice
+def _norm_words(text: str) -> list[str]:
+    """Lowercase words for WER, with "$50" and "50 dollars" counted as the same thing."""
+    import re
+    t = text.lower().replace(",", "")
+    t = re.sub(r"\$(\d+)(?:\.00)?\b", r"\1 dollars", t)
+    t = re.sub(r"[^\w\s$.]|(?<!\d)\.|\.(?!\d)", " ", t)
+    return t.split()
+
+
+def wer(ref: str, hyp: str) -> float:
+    """Word error rate: word-level edit distance / reference length."""
+    r, h = _norm_words(ref), _norm_words(hyp)
+    d = np.arange(len(h) + 1)
+    for i, rw in enumerate(r, 1):
+        prev, d[0] = d.copy(), i
+        for j, hw in enumerate(h, 1):
+            d[j] = min(prev[j] + 1, d[j - 1] + 1, prev[j - 1] + (rw != hw))
+    return float(d[len(h)]) / max(len(r), 1)
+
+
+def eval_transcription(voice, texts: list[str], clips: list[bytes] | None = None) -> pd.DataFrame:
+    """WER and ASR time per question. Without `clips`, each text is spoken by the TTS voice first
+    (a round trip: cleaner than a real microphone, so it's an optimistic estimate)."""
+    from .speech import synthesize
+    rows = []
+    for i, ref in enumerate(texts):
+        audio = clips[i] if clips else synthesize(ref, voice.tts, voice.cfg)["audio"]
+        out = voice.transcribe(audio)
+        rows.append({"reference": ref, "transcript": out["text"], "wer": wer(ref, out["text"]),
+                     "audio_sec": out["audio_sec"], "asr_sec": out["seconds"]})
+    return pd.DataFrame(rows)
+
+
+def eval_spoken_replies(voice, answers: list[str]) -> pd.DataFrame:
+    """Spoken summary of each written answer: length, audio duration and the delay voice adds."""
+    rows = []
+    for a in answers:
+        out = voice.speak(a)
+        rows.append({"answer": a[:120], "spoken": out["text"], "words": len(out["text"].split()),
+                     "duration_sec": out["duration_sec"], "under_15s": (out["duration_sec"] or 0) <= 15,
+                     "added_sec": out["total_seconds"]})
     return pd.DataFrame(rows)

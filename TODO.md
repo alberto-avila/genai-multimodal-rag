@@ -5,10 +5,12 @@
 - **Two-thirds of the catalog is toys.** The whole 2020 file is now used: 9,975 products with valid images. 6,642 (67%) are "Toys & Games", 827 are "Uncategorized", and the next largest are Home & Kitchen (708), Clothing (626) and Sports (540). We decided to keep this one source.
 - **Hybrid retrieval is in place.** Text questions use dense (MiniLM) + BM25 fused with RRF, then a cross-encoder reranker, with LLM-extracted category/price filters. The catalog still has almost no headphones, so "wireless bluetooth headphones" returns kids' Bluetooth speakers.
 - **Retrieval results (Section 4).** On 200 LLM-written shopper queries, R@1 / R@10 / MRR@10 are: CLIP text→image 0.365 / 0.635 / 0.448, dense 0.650 / 0.880 / 0.738, BM25 0.845 / 0.980 / 0.898, hybrid 0.780 / 0.970 / 0.861, hybrid + rerank **0.855 / 0.980 / 0.904**. Caveat: the queries are written from the product text, so they share words with it and favour BM25. Hybrid without rerank is worse than BM25 alone; the reranker is what makes hybrid pay off. Title queries are near 1.0 for every text method.
-- **Image retrieval with the *second* image** is the real test: R@1 0.399, R@10 0.563 (n=213). With the same image, the top hit is always right, and the answer now names the product in 7 of 8 image questions.
+- **Image retrieval with the *second* image** is the real test: R@1 0.399, R@10 0.563 (n=213). With the same image, the top hit is always right, and the answer names the product in 8 of 8 image questions (latest run).
 - **Latency:** BM25 and hybrid take ~400–550 ms per query in embedded Qdrant (sparse search there is brute force), vs ~30 ms for dense. Server mode would be much faster.
-- **Response eval:** filter extraction is 97% exact (35/36; it added `Toys & Games` to "Jigsaw puzzles over $15"). The judge (`mistral-large`) gives zero-shot 4.97 relevance / 4.92 faithfulness and few-shot 4.81 / 4.89, which is close to the ceiling, so it barely separates the variants. It declined correctly on all 8 unanswerable questions but wrongly declined one answerable one ("keep a toddler busy on a long car ride").
-- **Agentic routing (Section 8):** a LangGraph agent with 5 catalog tools routes 31/32 labeled turns correctly (30–32 across four runs). It answers chit-chat directly, asks one clarifying question for vague requests, searches with its own filters, and handles follow-ups ("the second one", "compare the first two", "similar to it") from conversation state. The one miss in the saved run: it didn't set the category for "Office products for a classroom…". On the judged test set the agent scores 4.97 relevance / 4.86 faithfulness and declines correctly 36/36, vs the chain's 4.94 / 4.94 and 35/36. Two prompt rules were added after seeing test failures (always search before answering product questions; "compare two X" means search and compare), so these numbers are slightly optimistic.
+- **Response eval:** filter extraction is 97% exact (35/36; it added `Toys & Games` to "Jigsaw puzzles over $15"). The judge (`mistral-large`) gives zero-shot 4.92–4.97 relevance / 4.86–4.92 faithfulness across runs and few-shot about 4.8 / 4.9, which is close to the ceiling, so it barely separates the variants. It declined correctly on all 8 unanswerable questions but wrongly declined one answerable one ("keep a toddler busy on a long car ride").
+- **Agentic routing (Section 8):** a LangGraph agent with 5 catalog tools routes 31/32 labeled turns correctly (30–32 across four runs). It answers chit-chat directly, asks one clarifying question for vague requests, searches with its own filters, and handles follow-ups ("the second one", "compare the first two", "similar to it") from conversation state. The one miss in the saved run: it didn't set the category for "Office products for a classroom…". On the judged test set the agent scored 4.97 / 4.86 and 36/36 correct declines in one run, and 4.86 / 4.75 and 35/36 in the latest (the chain: 4.94 / 4.94 and 4.92 / 4.86). The latest drop is in recommendations (4.33 on 6), and its one "missed decline" is a judge error (the agent did refuse to book a flight). Two prompt rules were added after seeing test failures (always search before answering product questions; "compare two X" means search and compare), so these numbers are slightly optimistic.
+- **Voice (Section 9):** Whisper `small.en` (local) + Piper (local, open-source). Round-trip WER on the 36 test questions (spoken by Piper, transcribed by Whisper): 2.6%, 83% exact; errors are "supports and outdoors", "16 GB", "kid's". Spoken summaries of the agent's answers: 18 words and 6.7 s on average (max 10.2 s), all under 15 s, adding 0.9 s per answer. Piper misread "$40.", so prices are spelled out before synthesis; Whisper `base.en` misheard prices, so `small.en` is the default.
+- **MCP server:** 8 tools + 2 resources over streamable HTTP; same results as in-process on 5/5 text searches, median overhead +51 ms per call (searches take 400–900 ms); image search over MCP has the same top match (4/5 overlap) because the photo is sent as a downscaled JPEG. The app runs entirely through it.
 
 ## P0: Fix retrieval and data (done, a few follow-ups left)
 
@@ -103,11 +105,14 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 ## P2: Extensions
 
 ### 8. MCP server for the Amazon products (`mcp_server.py`, Python `mcp` SDK / FastMCP)
-- [ ] Tools: `search_products(query, category?, min_price?, max_price?, k)`, `search_by_image(image_path|url)`, `get_product(uid)`, `compare_products(uids[])`, `list_categories()` (exists in `src/vectordb.py`).
-- [ ] Resources: `product://{uid}` returning the full product text and image URL.
-- [ ] Expose the same tools as the agent (item 7) from `src/tools.py` rather than copying them.
-- [ ] Demo: connect it to Claude Desktop or Claude Code and show an agent shopping the catalog. Optionally, the Streamlit app could call it too.
-- [ ] Note: embedded Qdrant allows only one process at a time. If the app and the MCP server run together, switch to Qdrant server mode (Docker) or route everything through one process.
+- [x] Tools: `search_products`, `search_by_image` (base64, path or URL), `get_product`, `compare_products`, `similar_products`, `list_categories`, plus `retrieve` / `retrieve_by_image` (raw hits for RAG chains). Official SDK `FastMCP`, streamable HTTP.
+- [x] Resources: `product://{uid}` (the full stored product) and `catalog://categories`; `GET /health`; a log per call in `logs/`.
+- [x] Expose the same tools as the agent (item 7) from `src/tools.py` rather than copying them. `src/mcp_client.py` (`MCPCatalog`, `MCPRetriever`) has the same interface, so the agent and the chain run unchanged over MCP.
+- [x] The Streamlit app calls it (and starts it if it isn't running). `test_mcp_client.py`: discovery, every tool and resource, and a parity / latency check against in-process.
+- [ ] Demo: Claude Code picks it up from `.mcp.json`; record a session of Claude shopping the catalog for the report, and add a Claude Desktop config (Desktop needs `--stdio` or a remote-MCP bridge).
+- [x] Embedded Qdrant allows one process at a time: the server is that process for the app and Claude Code. The notebook still opens Qdrant itself, so stop the server first.
+- [ ] Optional: Qdrant in Docker (`Config.qdrant_url` is already plumbed through) so the notebook and the server can run together; also faster sparse search.
+- [ ] Optional: an `ask_assistant(message, thread_id)` tool that exposes the whole LangGraph agent, not just its tools.
 
 ### 9. Vision-language model for image queries
 - [ ] Use Pixtral (available on the Mistral API) to caption the uploaded image, then run hybrid search on the caption plus the CLIP image vector. This helps when the exact product isn't in the catalog ("find me something similar to this").
@@ -117,12 +122,14 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [ ] "Frequently paired with" from category or co-occurrence data.
 
 ### 11. Voice input and output (speech-to-text and text-to-speech)
-- [ ] **Speech-to-text:** record a question in the Streamlit app with `st.audio_input` and transcribe it with an open-weight model: Voxtral (Mistral API, same key as the LLM) or Whisper (`faster-whisper`, runs locally).
-- [ ] Send the transcript to the agent (item 7) like a typed question, and show it in the chat so the user can see what was heard.
-- [ ] **Text-to-speech:** read answers aloud with an open-source voice model (Kokoro-82M or Piper, both run locally on CPU) and play them with `st.audio`. Add a sidebar toggle to turn voice replies on and off.
-- [ ] Speak a short summary rather than the whole answer (skip product IDs, price tables, markdown).
-- [ ] Trace the transcription and speech steps in LangSmith (`speech_to_text`, `text_to_speech`).
-- [ ] Evaluate: word error rate on 10–20 recorded shopping questions (brand names and model numbers are the hard part), and the extra delay voice adds per turn.
+- [x] **Speech-to-text:** the chat box records (`st.chat_input(accept_audio=True)`), Whisper `small.en` transcribes locally (transformers, no ffmpeg). Adapted from *agentic_voice_to_voice* (`asr.py`).
+- [x] Send the transcript to the agent (item 7) like a typed question, and show it in the chat ("Heard: …").
+- [x] **Text-to-speech:** Piper (`en_US-lessac-medium`, local, open-source; Kokoro needs espeak-ng) or gTTS (online), played with `st.audio`. Sidebar: read answers aloud off / for spoken questions / always.
+- [x] Speak a short summary rather than the whole answer (`spoken_summary`: ≤ 40 words, top pick + price, "the rest are on screen"; prices spelled out for Piper).
+- [x] Trace the transcription and speech steps in LangSmith (`speech_to_text`, `spoken_summary`, `text_to_speech`).
+- [x] Evaluate (Section 9): round-trip WER on the 36 test questions (2.6%) and the delay voice adds (0.9 s per spoken answer).
+- [ ] Record 10–20 real questions with a microphone (different speakers, background noise) and pass them as `clips` to `eval_transcription`: the round trip is optimistic.
+- [ ] Try the app's microphone in the browser (not covered by the headless tests).
 
 ## P3: Engineering and the report
 
@@ -139,6 +146,6 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 3. **Next:** make the judge stricter (item 5), then prompts (6), so prompt changes are measurable
 4. ~~Agentic routing (7), with its tools in `src/tools.py`~~ (done)
 5. ~~Streamlit (4), running the agent~~ (done)
-6. MCP server (8), reusing the same tools
-7. Extensions (9–11) as time allows
+6. ~~MCP server (8), reusing the same tools~~ (done; the app runs through it)
+7. Extensions (9–10) as time allows; voice (11) is done
 8. Report (16) throughout

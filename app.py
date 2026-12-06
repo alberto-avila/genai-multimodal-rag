@@ -3,10 +3,14 @@
     streamlit run app.py
 
 Runs the LangGraph agent (src/agent.py) by default, or the fixed RAG chain (src/rag.py) for
-comparison. Needs the Qdrant collection built by the notebook (Sections 1–3). Embedded Qdrant
-allows one process at a time, so shut down the notebook kernel before starting the app.
+comparison. Questions can be typed, spoken (Whisper) or come with a photo, and answers can be read
+aloud (a short spoken summary, Piper TTS).
+
+The catalog is reached through the MCP server (mcp_server.py): the app starts it if it isn't
+running, and the agent and the chain use it through MCPCatalog / MCPRetriever. The server is the
+only process that opens Qdrant, so the app and Claude Code (.mcp.json) can share it. It needs the
+Qdrant collection built by the notebook (Sections 1–3); stop the server before running the notebook.
 """
-import dataclasses
 import io
 import json
 import os
@@ -21,10 +25,10 @@ os.chdir(ROOT)                      # data paths in Config and in the payloads a
 
 from src.agent import ShoppingAgent                                 # noqa: E402
 from src.config import load_config                                  # noqa: E402
-from src.embeddings import load_models                              # noqa: E402
+from src.mcp_client import MCPCatalog, MCPRetriever, ensure_server  # noqa: E402
 from src.rag import build_rag_chain                                 # noqa: E402
-from src.tools import CatalogTools                                  # noqa: E402
-from src.vectordb import TEXT_MODES, Retriever, get_qdrant_client, list_categories  # noqa: E402
+from src.speech import ASR_RATE, Voice                              # noqa: E402
+from src.vectordb import TEXT_MODES                                 # noqa: E402
 from langgraph.checkpoint.memory import MemorySaver                 # noqa: E402
 
 st.set_page_config(page_title="Shopping assistant", page_icon=":material/shopping_bag:", layout="wide")
@@ -40,14 +44,17 @@ MODE_LABELS = {"hybrid": "Hybrid (MiniLM + BM25)", "dense": "Dense (MiniLM)", "b
 
 
 # ----------------------------------------------------------------------------- cached resources
-@st.cache_resource(show_spinner="Loading models and the product index…")
+@st.cache_resource(show_spinner="Connecting to the catalog server (the first start loads the models)…")
 def load_backend():
     cfg = load_config()
-    client = get_qdrant_client(cfg.qdrant_path)
-    if not client.collection_exists(cfg.collection):
-        raise RuntimeError(f"Qdrant collection {cfg.collection!r} not found. Run notebook Sections 1–3 first.")
-    retriever = Retriever.from_config(cfg, client, load_models(cfg))
-    return cfg, retriever, list_categories(client, cfg.collection)
+    ensure_server(cfg)
+    return cfg, MCPCatalog(cfg.mcp_url).list_categories()
+
+
+@st.cache_resource(show_spinner="Loading the speech models…")
+def get_voice() -> Voice:
+    cfg, _ = load_backend()
+    return Voice(cfg)
 
 
 @st.cache_resource
@@ -57,22 +64,23 @@ def checkpointer():
 
 
 @st.cache_resource(max_entries=10)
-def get_tools(mode: str, rerank: bool) -> CatalogTools:
-    cfg, retriever, _ = load_backend()
-    return CatalogTools(dataclasses.replace(retriever, default_mode=mode, default_rerank=rerank))
+def get_tools(mode: str, rerank: bool) -> MCPCatalog:
+    cfg, _ = load_backend()
+    return MCPCatalog(cfg.mcp_url, mode=mode, rerank=rerank)
 
 
 @st.cache_resource(max_entries=10)
 def get_agent(mode: str, rerank: bool) -> ShoppingAgent:
-    cfg, _, _ = load_backend()
+    cfg, _ = load_backend()
     return ShoppingAgent(cfg, get_tools(mode, rerank), max_tool_calls=4, checkpointer=checkpointer())
 
 
 @st.cache_resource(max_entries=20)
 def get_chain(prompt_mode: str, mode: str, rerank: bool, top_k: int):
-    cfg, retriever, categories = load_backend()
-    r = dataclasses.replace(retriever, default_mode=mode, default_rerank=rerank)
-    return build_rag_chain(dataclasses.replace(cfg, top_k=top_k), r, mode=prompt_mode, categories=categories)
+    import dataclasses
+    cfg, categories = load_backend()
+    return build_rag_chain(dataclasses.replace(cfg, top_k=top_k), MCPRetriever(get_tools(mode, rerank)),
+                           mode=prompt_mode, categories=categories)
 
 
 # ----------------------------------------------------------------------------- rendering helpers
@@ -139,6 +147,8 @@ def render_cards(products: list[dict], scores: list[float] | None = None) -> Non
 
 
 def render_history_message(msg: dict) -> None:
+    if msg.get("heard") is not None:
+        st.caption(f":material/mic: Heard: “{msg['heard']}”")
     if msg.get("image"):
         st.image(msg["image"], width=220, alt="Uploaded photo")
     if msg.get("steps"):
@@ -152,9 +162,16 @@ def render_history_message(msg: dict) -> None:
         st.markdown(msg["content"])
     if msg.get("products"):
         render_cards(msg["products"], msg.get("scores"))
+    if msg.get("speech"):
+        render_speech(msg["speech"], autoplay=False)
     if msg.get("context"):
         with st.expander("Retrieved context", icon=":material/description:"):
             st.text(msg["context"])
+
+
+def render_speech(speech: dict, autoplay: bool) -> None:
+    st.audio(speech["audio"], format=speech["format"], autoplay=autoplay)
+    st.caption(f":material/volume_up: “{speech['text']}”")
 
 
 # ----------------------------------------------------------------------------- turn handlers
@@ -227,11 +244,12 @@ def run_chain_turn(chain, text: str, image, filters: dict) -> dict:
 
 # ----------------------------------------------------------------------------- page
 try:
-    cfg, base_retriever, categories = load_backend()
-except Exception as e:                      # missing index, or Qdrant locked by the notebook kernel
-    st.error(f"{type(e).__name__}: {e}", title="Couldn't load the product index")
-    st.info("Build the index with notebook Sections 1–3, then stop the kernel (embedded Qdrant "
-            "allows one process at a time) and restart the app.")
+    cfg, categories = load_backend()
+except Exception as e:                      # server failed to start: missing index, or Qdrant locked by the notebook
+    st.error(f"{type(e).__name__}: {e}", title="Couldn't start the catalog server")
+    st.info("The app reaches the catalog through mcp_server.py (log: logs/mcp_server.out). Build the index "
+            "with notebook Sections 1–3, stop the notebook kernel (embedded Qdrant allows one process at a "
+            "time), then rerun the app.")
     st.stop()
 
 ss = st.session_state
@@ -261,6 +279,11 @@ with st.sidebar:
                                      "max_price": hi if limit_price else None}.items() if v is not None}
     else:
         st.caption("The agent picks category and price filters itself, as tool arguments.")
+    st.subheader("Voice")
+    speak_mode = st.segmented_control("Read answers aloud", ["Off", "Spoken questions", "Always"],
+                                      default="Spoken questions", required=True,
+                                      help="Speaks a short summary (≤ 40 words) of each answer with a local "
+                                           "Piper voice. Record a question with the microphone in the chat box.")
     st.divider()
     if st.button("New conversation", icon=":material/add_comment:", width="stretch"):
         ss.messages = []
@@ -268,19 +291,28 @@ with st.sidebar:
         st.rerun()
 
 st.title("Shopping assistant")
-st.caption("Ask about products in a catalog of ~10,000 Amazon products, or attach a photo to find one. "
-           "Answers come only from the catalog.")
+st.caption("Ask about products in a catalog of ~10,000 Amazon products: type, use the microphone, or attach "
+           "a photo to find one. Answers come only from the catalog.")
 
 for msg in ss.messages:
     with st.chat_message(msg["role"]):
         render_history_message(msg)
 
-prompt = st.chat_input("Ask about a product, or attach a photo", accept_file=True,
-                       file_type=["jpg", "jpeg", "png", "webp"], submit_mode="disable")
-text, upload = None, None
+prompt = st.chat_input("Ask about a product, record a question, or attach a photo", accept_file=True,
+                       file_type=["jpg", "jpeg", "png", "webp"], accept_audio=True,
+                       audio_sample_rate=ASR_RATE, submit_mode="disable")
+text, typed, upload, heard = None, None, None, None
 if prompt:
-    text = prompt.text or ""
+    text = typed = prompt.text or ""
     upload = prompt.files[0] if prompt.files else None
+    if prompt.audio:
+        try:
+            with st.spinner("Transcribing…"):
+                heard = get_voice().transcribe(prompt.audio.getvalue())["text"]
+        except Exception as e:
+            st.error(f"{type(e).__name__}: {e}", title="Couldn't transcribe the recording")
+            heard = ""
+        text = f"{text} {heard}".strip()
 elif not ss.messages:
     chips = st.empty()
     picked = chips.pills("Try asking", list(SUGGESTIONS), label_visibility="collapsed")
@@ -291,7 +323,7 @@ elif not ss.messages:
 if text is not None and (text or upload):
     image_bytes = upload.getvalue() if upload else None
     image = Image.open(io.BytesIO(image_bytes)).convert("RGB") if image_bytes else None
-    user_msg = {"role": "user", "content": text, "image": image_bytes}
+    user_msg = {"role": "user", "content": text if typed is None else typed, "image": image_bytes, "heard": heard}
     ss.messages.append(user_msg)
     with st.chat_message("user"):
         render_history_message(user_msg)
@@ -304,4 +336,11 @@ if text is not None and (text or upload):
         except Exception as e:              # API errors, timeouts: keep the app usable
             st.error(f"{type(e).__name__}: {e}", title="Something went wrong")
             reply = {"role": "assistant", "content": f"Sorry, something went wrong ({type(e).__name__}). Please try again."}
+        if reply["content"] and (speak_mode == "Always" or (speak_mode == "Spoken questions" and heard)):
+            try:
+                with st.spinner("Speaking…"):
+                    reply["speech"] = get_voice().speak(reply["content"])
+                render_speech(reply["speech"], autoplay=True)
+            except Exception as e:          # TTS failure shouldn't lose the written answer
+                st.warning(f"{type(e).__name__}: {e}", title="Couldn't read the answer aloud")
     ss.messages.append(reply)
