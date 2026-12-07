@@ -8,7 +8,7 @@ Final project for *Generative AI Principles* (University of Chicago), Course Pro
 
 ```
                     ┌──────────────────────────┐
- Text question ───► │ MiniLM + BM25 (hybrid)   │──┐   ┌──────────────┐  top 20  ┌───────────────┐  top 5  ┌─────────────────┐
+ Text question ───► │ MiniLM + BM25 (hybrid)   │──┐   ┌──────────────┐  top 30  ┌───────────────┐  top 5  ┌─────────────────┐
  (+ category /      └──────────────────────────┘  ├──►│  Qdrant      │────────► │ Cross-encoder │───────► │ Mistral Small 3 │──► Answer
   price filters)                                  │   │  text_dense, │          │ reranker      │         │ via LangChain   │
                     ┌──────────────────────────┐  │   │  text, image │───────────────────────────────────► │                 │
@@ -22,6 +22,10 @@ Final project for *Generative AI Principles* (University of Chicago), Course Pro
 - **Qdrant** (local mode, no Docker needed) stores one record per product with three dense vectors (`text_dense`, CLIP `text`, CLIP `image`), one sparse BM25 vector, and its metadata.
 - **Mistral Small 3** (`mistral-small-latest`, open weights under Apache 2.0) reads only text. For image questions, CLIP identifies the product, and the LLM answers from the description of the retrieved product. The brief suggests Mixtral, but Mistral no longer serves Mixtral through its API, so Mistral Small 3 replaces it.
 - **An agent (LangGraph)** decides what to do each turn: answer directly, ask a clarifying question, or call catalog tools (search with filters, search by image, look up, compare, or find similar products). It remembers the conversation, so "tell me more about the second one" works.
+- **Answer prompts** (`src/rag.py`) come in four modes: `baseline` (the first three-sentence prompt, kept for comparison), `zero` (rules for honest matching and a fixed format: one bullet per product, `**[n] exact name** (price): facts copied from the context`, and a `Verdict:` line for comparisons), `few` (zero plus four worked examples from real catalog products, placed in the system prompt), and `cot` (zero plus a hidden check of each product against the request, removed before display). The agent's prompt follows the same answer rules.
+- **"You might also like"**: under each answer, the nearest neighbours of the products shown (MiniLM text vectors, one query per product, interleaved), minus near-duplicate variants and within the same price and category limits.
+- **Voice:** Whisper (`small.en`, local) transcribes spoken questions, and Piper (local, open-source) reads a short spoken summary of the answer. The LLM only ever sees text.
+- **MCP server:** the catalog tools are also served over the Model Context Protocol. The app reaches the catalog through it, and Claude Code can use it too.
 - **LangChain + LangSmith** run the pipeline and record every step (the search, the prompt, the model output, each tool call) so each run can be inspected.
 
 ## Dataset
@@ -64,7 +68,7 @@ All settings (sample size, models, `top_k`, file paths) are in the `Config` clas
 streamlit run app.py
 ```
 
-The app needs the Qdrant index, so run notebook Sections 1–3 once first. It reaches the catalog through the MCP server (below) and starts it if it isn't running; the first start takes about a minute while the models load. Embedded Qdrant allows only one process at a time, so stop the notebook kernel before starting the app, and stop the server (`logs/mcp_server.out` has its output) before running the notebook again. You can type a question, record one with the microphone, or attach a photo. Spoken questions get a short spoken reply (a local Piper voice); the sidebar can turn that off or on for every answer. By default the agent answers: you see each tool call it makes, the answer as it streams, and product cards with the image, price and a link. The sidebar switches to the fixed chain and sets the search mode, reranking, `top_k`, zero- or few-shot prompting, and category and price filters that override the ones the LLM extracts.
+The app needs the Qdrant index, so run notebook Sections 1–3 once first. It reaches the catalog through the MCP server (below) and starts it if it isn't running; the first start takes about a minute while the models load. Embedded Qdrant allows only one process at a time, so stop the notebook kernel before starting the app, and stop the server (`logs/mcp_server.out` has its output) before running the notebook again. You can type a question, record one with the microphone, or attach a photo. Spoken questions get a short spoken reply (a local Piper voice); the sidebar can turn that off or on for every answer. By default the agent answers: you see each tool call it makes, the answer as it streams, and product cards with the image, price and a link. Under each answer, a "You might also like" row suggests related products (the sidebar can hide it). The sidebar switches to the fixed chain and sets the search mode, reranking, `top_k`, the prompt (zero-shot, few-shot by default, or "Think first", the chain-of-thought mode), and category and price filters that override the ones the LLM extracts.
 
 ### MCP server
 
@@ -97,10 +101,11 @@ Claude Code connects automatically through `.mcp.json` while the server is runni
 | 3. Vector DB | `src/vectordb.py` | Qdrant collection, filters, `Retriever` (five text search modes, hybrid RRF, rerank, image + text hint) |
 | 4. Retrieval evaluation | `src/evaluate.py` | Ablation with Recall@K, MRR, nDCG@10 and latency on titles, LLM-written shopper queries and second images |
 | 5. RAG chain | `src/rag.py` | Filter extraction, prompts, LangChain + Mistral Small chain |
-| 6. Prompt experiments | `src/evaluate.py` | Zero-shot vs. few-shot comparison |
-| 7. Response evaluation | `src/evaluate.py` | Filter-extraction accuracy, LLM-as-judge on a 36-question labeled test set, image questions |
+| 6. Prompt experiments | `src/rag.py`, `src/evaluate.py` | Baseline vs. zero-shot vs. few-shot vs. chain-of-thought, side by side |
+| 7. Response evaluation | `src/evaluate.py` | Filter-extraction accuracy; original and strict LLM judges, a price check and a planted-error test on a 36-question labeled test set; prompt-mode comparison; image questions |
 | 8. Agent | `src/agent.py`, `src/tools.py` | LangGraph shopping agent with five catalog tools, routing evaluation, agent vs chain |
 | 9. Voice | `src/speech.py` | Whisper speech-to-text, spoken summaries, Piper text-to-speech, WER |
+| 10. Recommendations | `src/vectordb.py`, `src/evaluate.py` | "You might also like" neighbours, and which vectors keep them in the right category |
 | Chat app | `app.py` | Streamlit chat UI over the agent (or the fixed chain), through the MCP server |
 | MCP | `mcp_server.py`, `src/mcp_client.py` | Catalog MCP server, and a client with the same interface as `CatalogTools` |
 
@@ -117,8 +122,25 @@ Claude Code connects automatically through `.mcp.json` while the server is runni
   | **Hybrid + rerank** | **0.855** | **0.980** | **0.904** | 555 |
 
   The queries are written from the product text, so they share some words with it, which favours BM25. Searching with a product's *second* photo (only the first is indexed) finds it first 40% of the time and in the top 10 56% of the time.
-- **Responses:** Mistral Large (a different model from the answerer) judges each answer from 1 to 5 for relevance and faithfulness, and records whether it declined. On 36 labeled questions, including 8 the catalog can't answer, zero-shot scores 4.92–4.97 / 4.86–4.92 across runs and declines correctly 97% of the time. Filter extraction matches the labels on 35 of 36 questions.
-- **Agent:** 31 of 32 labeled turns are routed correctly (direct answer, clarifying question, search with the right filters, image search, or a follow-up on the right earlier product). On the same judge it scores 4.86–4.97 relevance / 4.75–4.86 faithfulness across runs, about the same as the fixed chain, and declines correctly on 35–36 of 36 questions.
+- **Responses:** 36 labeled questions (product details, comparisons, recommendations, filtered requests, and 8 the catalog can't answer), graded by Mistral Large, a different model from the answerer. Two judges:
+  - The *original judge* scores relevance and faithfulness from 1 to 5 and records whether the answer declined. It gives 4.7–4.97 to every variant, so it can't tell them apart.
+  - The *strict judge* lists every factual claim and checks each against the retrieved context. `all_supported` is the share of answers with no unsupported claim. It also runs a yes/no checklist per question type, and `checks_ok` is the share of checks passed (e.g. a comparison covers both products on the same attributes and gives a verdict).
+  - A price check without an LLM flags dollar amounts that aren't in the context.
+  - A planted-error test measures what the judges catch. Wrong prices: 100%. False declines: 88%. Invented features and wrong product names: 86% (the original judge catches 71%). Off-request recommendations: only 38%.
+
+  Filter extraction matches the labels on 33–35 of 36 questions across runs.
+- **Prompt modes** (fixed chain, latest run):
+
+  | Mode | all_supported | checks_ok | Wrong declines | Words |
+  |---|---|---|---|---|
+  | Baseline | 0.86 | 0.92 | 1 | 41 |
+  | Zero-shot | 0.78 | 0.97 | 1 | 109 |
+  | **Few-shot** | **0.86** | **0.95** | **1** | **103** |
+  | Chain-of-thought | 0.83 | 0.95 | 0 | 103 |
+
+  All three new modes pass more checklist items than the baseline (specific facts, why a product fits, verdicts), and few-shot keeps the baseline's faithfulness with 2.5× longer answers. One answer moves a share by 0.03, so the new modes are close.
+- **Agent:** 30–32 of 32 labeled turns are routed correctly across runs (direct answer, clarifying question, search with the right filters, image search, or a follow-up on the right earlier product). With the shared answer rules, it scores 0.75 `all_supported` and 0.96 `checks_ok` (0.56 and about 0.93 before), and declines correctly on 35–36 of 36 questions.
+- **Caveat:** the prompts and agent rules were tuned on these same 36 questions and 32 turns, and each LLM result comes from a single run at temperature 0.2. Treat the response numbers as optimistic until they are checked on a held-out set.
 - **Voice:** spoken by Piper and transcribed by Whisper, the 36 test questions come back with a 2.6% word error rate. Spoken replies average 18 words and 6.7 seconds (all under 15 s) and add about 0.9 s per answer.
 - **MCP:** through the MCP server, text searches return exactly the same products as in-process, with about 50 ms of overhead per call.
 
@@ -131,6 +153,11 @@ Claude Code connects automatically through `.mcp.json` while the server is runni
 - [x] MCP server reusing the same tools (the app runs through it; Claude Code can connect)
 - [x] Voice input and output (Whisper, Piper)
 - [x] Streamlit chat app (text and image input, streamed answers, product cards)
+- [x] "You might also like" recommendations
+- [x] Strict LLM judge, price check and planted-error test
+- [x] Prompt engineering: baseline vs. zero-shot vs. few-shot vs. chain-of-thought
+- [ ] Hand-grade agent answers to measure judge agreement; a held-out test set; repeated runs
+- [ ] Fine-tune CLIP on the catalog's image–title pairs (the weakest retrieval numbers)
 - [ ] Optional: add a vision model (e.g. Pixtral or LLaVA) to caption uploaded images
 - [ ] Write the research report
 
