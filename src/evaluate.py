@@ -361,6 +361,7 @@ def grade_answer(t: dict, answer_text: str, context: str, cfg: Config, strict: b
     'decline_ok' (from the original judge): declined exactly when it should have."""
     row = judge_response(t["question"], context, answer_text, cfg)
     row["decline_ok"] = bool(row.get("declined")) == (t["type"] in SHOULD_DECLINE)
+    row["words"] = len(answer_text.split())
     if strict:
         try:
             row |= strict_judge(t["question"], t["type"], context, answer_text, cfg)
@@ -382,7 +383,8 @@ def evaluate_responses(chain, test_set: list[dict], cfg: Config, strict: bool = 
     return pd.DataFrame(rows)
 
 
-SUMMARY_COLS = ["relevance", "faithfulness", "claims_ok", "all_supported", "checks_ok", "prices_ok", "decline_ok"]
+SUMMARY_COLS = ["relevance", "faithfulness", "claims_ok", "all_supported", "checks_ok", "prices_ok", "decline_ok",
+                "words"]
 
 
 def summarize_responses(res: pd.DataFrame) -> pd.DataFrame:
@@ -394,6 +396,21 @@ def summarize_responses(res: pd.DataFrame) -> pd.DataFrame:
     by_type.loc["all"] = num.mean()
     by_type["n"] = res.groupby("type").size().reindex(by_type.index).fillna(len(res)).astype(int)
     return by_type
+
+
+def prompt_comparison(resp: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """One row per prompt mode (or any named variant): the 'all' row of summarize_responses, plus
+    false_declines (declined a question the catalog can answer) and missed_declines (answered one it
+    can't), both counted from the original judge's `declined`."""
+    rows = {}
+    for name, r in resp.items():
+        row = summarize_responses(r).loc["all"].drop("n")
+        should = r["type"].isin(SHOULD_DECLINE)
+        declined = r["declined"].astype(bool)
+        row["false_declines"] = int((declined & ~should).sum())
+        row["missed_declines"] = int((~declined & should).sum())
+        rows[name] = row
+    return pd.DataFrame(rows).T
 
 
 def strict_failures(res: pd.DataFrame) -> pd.DataFrame:

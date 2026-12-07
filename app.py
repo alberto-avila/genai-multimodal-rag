@@ -305,8 +305,11 @@ with st.sidebar:
                                   "the ones shown, within the same price and category limits.")
     if engine == "Fixed chain":
         top_k = st.slider("Products per answer (top k)", 1, 10, cfg.top_k)
-        prompt_mode = st.segmented_control("Prompt", ["zero", "few"], default="zero", required=True,
-                                           format_func=lambda m: f"{m.title()}-shot")
+        prompt_mode = st.segmented_control("Prompt", ["zero", "few", "cot"], default="few", required=True,
+                                           format_func={"zero": "Zero-shot", "few": "Few-shot",
+                                                        "cot": "Think first"}.get,
+                                           help="Think first: the model checks each product against the request "
+                                                "before answering (hidden; slower).")
         st.subheader("Filters")
         st.caption("Leave empty to let the LLM extract them from the question.")
         category = st.selectbox("Category", [None] + categories, format_func=lambda c: c or "Any")

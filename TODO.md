@@ -1,6 +1,6 @@
 # Project TODO
 
-## Current state (as of 2026-12-04)
+## Current state (as of 2026-12-07)
 
 - **Two-thirds of the catalog is toys.** The whole 2020 file is now used: 9,975 products with valid images. 6,642 (67%) are "Toys & Games", 827 are "Uncategorized", and the next largest are Home & Kitchen (708), Clothing (626) and Sports (540). We decided to keep this one source.
 - **Hybrid retrieval is in place.** Text questions use dense (MiniLM) + BM25 fused with RRF, then a cross-encoder reranker, with LLM-extracted category/price filters. The catalog still has almost no headphones, so "wireless bluetooth headphones" returns kids' Bluetooth speakers.
@@ -9,6 +9,7 @@
 - **Latency:** BM25 and hybrid take ~400–550 ms per query in embedded Qdrant (sparse search there is brute force), vs ~30 ms for dense. Server mode would be much faster.
 - **Response eval:** filter extraction is 97% exact (35/36; it added `Toys & Games` to "Jigsaw puzzles over $15"). The judge (`mistral-large`) gives zero-shot 4.92–4.97 relevance / 4.86–4.92 faithfulness across runs and few-shot about 4.8 / 4.9, which is close to the ceiling, so it barely separates the variants. It declined correctly on all 8 unanswerable questions but wrongly declined one answerable one ("keep a toddler busy on a long car ride").
 - **Strict judge (latest run):** the original judge still gives 4.75–4.92, but the share of answers with no unsupported claim (`all_supported`) separates the variants: zero-shot chain 0.89, few-shot 0.78, agent 0.56. Its checklist (`checks_ok` 0.92–0.95) shows the chain's recommendations are bare name lists (no prices, no reason they fit: 0.70) and comparisons often skip a verdict. Planted errors: wrong prices 100% caught (also by the code check), false declines 88%, invented features and wrong product names 86% (original judge 71%), off-request recommendations only 38% for both. Re-grading unchanged answers lowered a score 25% of the time, so the catch rates include noise. Filter extraction was 33/36 this run (it added `Toys & Games` three times); routing 32/32.
+- **Prompt engineering (item 6, 2026-12-07):** three rounds of new prompts against the baseline, on the 36 test questions with both judges. Final (v3) chain modes, all_supported / checks_ok / wrong declines / words: baseline 0.86 / 0.92 / 1 / 41; zero 0.78 / 0.97 / 1 / 109; **few 0.86 / 0.95 / 1 / 103**; cot 0.83 / 0.95 / 0 / 103. The agent with the same answer rules: 0.75 / 0.96 (was 0.56 / ~0.93), routing 31/32. The original judge stays at 4.7–4.9 for all of them. One answer moves a share by 0.03, so the three new modes are close; all beat the baseline on the checklist (specific, explains fit, verdicts), and few-shot matches its faithfulness with 2.5× longer answers. What failed on the way: v1 ("why it fits", "offer alternatives") dropped all_supported to 0.61 (inferred ages and uses, a chessboard offered for an iPhone case); v2 ("decline in one sentence and stop") made 3 false declines, incl. Rollerblade skates that were in the context; few-shot examples sent as chat turns leaked (a yo-yo in a dinosaur-gift answer). Results: `data/eval/prompt_run{,_v1,_v2}.pkl`.
 - **Agentic routing (Section 8):** a LangGraph agent with 5 catalog tools routes 31/32 labeled turns correctly (30–32 across four runs). It answers chit-chat directly, asks one clarifying question for vague requests, searches with its own filters, and handles follow-ups ("the second one", "compare the first two", "similar to it") from conversation state. The one miss in the saved run: it didn't set the category for "Office products for a classroom…". On the judged test set the agent scored 4.97 / 4.86 and 36/36 correct declines in one run, and 4.86 / 4.75 and 35/36 in the latest (the chain: 4.94 / 4.94 and 4.92 / 4.86). The latest drop is in recommendations (4.33 on 6), and its one "missed decline" is a judge error (the agent did refuse to book a flight). Two prompt rules were added after seeing test failures (always search before answering product questions; "compare two X" means search and compare), so these numbers are slightly optimistic.
 - **Voice (Section 9):** Whisper `small.en` (local) + Piper (local, open-source). Round-trip WER on the 36 test questions (spoken by Piper, transcribed by Whisper): 2.6%, 83% exact; errors are "supports and outdoors", "16 GB", "kid's". Spoken summaries of the agent's answers: 18 words and 6.7 s on average (max 10.2 s), all under 15 s, adding 0.9 s per answer. Piper misread "$40.", so prices are spelled out before synthesis; Whisper `base.en` misheard prices, so `small.en` is the default.
 - **MCP server:** 8 tools + 2 resources over streamable HTTP; same results as in-process on 5/5 text searches, median overhead +51 ms per call (searches take 400–900 ms); image search over MCP has the same top match (4/5 overlap) because the photo is sent as a downscaled JPEG. The app runs entirely through it.
@@ -75,10 +76,13 @@ Needed before the app and the MCP server.
 
 ### 6. Prompt engineering
 - [x] Image queries: the context now says [1] is the closest visual match, so the LLM describes the uploaded product (7 of 8 answers name it).
-- [ ] Replace the one few-shot example (an Echo Dot, which isn't in the catalog and uses a `Brand:` field the data doesn't have) with catalog-style examples: comparison, image identification, not-in-context, and a partial match.
-- [ ] Stop false declines: "something to keep a toddler busy on a long car ride" was declined although suitable toys were retrieved. The prompt should allow recommending close matches and saying how they fit.
-- [ ] Ask for answers in a fixed format that cites products by name or ID, so faithfulness can be checked.
-- [ ] Compare zero-shot vs few-shot vs chain-of-thought, with judge scores, for the report. So far zero-shot (4.97 / 4.92) edges out few-shot (4.81 / 4.89), but the judge is near the ceiling (see item 5).
+- [x] Replace the Echo Dot example with four catalog-style examples from real products no test question uses (comparison, partial match, not-in-catalog, image identification). They go in the system prompt, labeled as made-up sessions; as chat turns they leaked into answers.
+- [x] Stop false declines: close matches are recommended with how they fall short, and every product is checked before declining. CoT has no wrong declines; the other modes still decline the car-ride question (retrieval returns ride-on toys, so the strict judge accepts the decline). The flip side, seen in the app: CoT then recommends "small ride-ons that could sit in a car seat" (one for ages 6+). That question is a retrieval problem ("car ride" matches ride-on toys), not a prompt one.
+- [x] Fixed answer format: a lead-in with no group claims, one bullet per product `**[n] exact name** (price): facts`, a reason it fits only when the context backs it, `Verdict:` for comparisons only. Same rules in the agent prompt.
+- [x] Compare baseline vs zero-shot vs few-shot vs chain-of-thought (`build_prompt(mode)`, `PROMPT_MODES`; `prompt_comparison` in Section 7). Results in "Current state". The app's chain defaults to few-shot and offers "Think first" (CoT, the thinking is stripped while streaming).
+- [ ] Remaining unsupported claims are mostly comparative ones in verdicts ("[1] has a larger deck than [5]") and copied text applied to the wrong product. Try asking verdicts to cite the attribute values they compare.
+- [ ] Run each mode 2–3 times (or at temperature 0) before reporting: the gaps between the new modes are 1–3 answers out of 36.
+- [ ] The prompts were tuned on the test set: a held-out set (item 7) is needed for unbiased numbers.
 
 ### 7. Agentic routing (must-have)
 Replace the fixed retrieve-then-generate chain with an agent that decides what to do on each turn.
@@ -154,7 +158,7 @@ Decision (2026-12-06): prompts first. Fine-tune only what prompts can't fix, and
 
 1. ~~Expand the dataset (1) and refactor into `src/` (3)~~ (done)
 2. ~~Hybrid retrieval (2) and the fuller evaluation (5) together, so every change is measured~~ (done; follow-ups remain)
-3. ~~Make the judge stricter (item 5)~~ (done; hand grades pending). **Next:** prompts (6), measured with `all_supported` and `checks_ok`
+3. ~~Make the judge stricter (item 5)~~ (done; hand grades pending). ~~Prompts (6)~~ (done; repeat runs and a held-out set remain)
 4. ~~Agentic routing (7), with its tools in `src/tools.py`~~ (done)
 5. ~~Streamlit (4), running the agent~~ (done)
 6. ~~MCP server (8), reusing the same tools~~ (done; the app runs through it)
