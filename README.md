@@ -80,6 +80,7 @@ python test_mcp_client.py     # smoke test + parity check (stop the server first
 | `search_products(query, category?, min_price?, max_price?, k)` | Hybrid search with filters |
 | `search_by_image(image_base64 \| image_path \| image_url, text_hint?, k)` | CLIP image search; says whether the top hit is an exact match |
 | `get_product(uid)`, `compare_products(uids)`, `similar_products(uid, k)` | Details, side by side, visual neighbours |
+| `recommend_products(uids, k, category?, min_price?, max_price?)` | "You might also like": text-embedding neighbours of the products shown, minus those and their near-duplicate variants |
 | `list_categories()` | Department names for the `category` filter |
 | `retrieve(...)`, `retrieve_by_image(...)` | Raw hits with full product text, for RAG chains |
 | `product://{uid}`, `catalog://categories` | Resources: the full stored product, the departments |

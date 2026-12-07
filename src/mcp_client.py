@@ -173,6 +173,11 @@ class MCPCatalog:
     def similar_products(self, uid: str, k: int = 5) -> dict:
         return self.call("similar_products", uid=uid, k=k)
 
+    def recommend_products(self, uids: list[str], k: int = 5, category: str | None = None,
+                           min_price: float | None = None, max_price: float | None = None) -> dict:
+        return self.call("recommend_products", uids=uids, k=k, category=category, min_price=min_price,
+                         max_price=max_price)
+
     def payloads(self, uids: list[str]) -> list[dict]:
         """Full stored products (for the UI's cards), from the product://{uid} resources, read in parallel."""
         from pydantic import AnyUrl

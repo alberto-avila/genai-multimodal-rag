@@ -1,11 +1,11 @@
-"""Catalog tools shared by the agent (src/agent.py) and the planned MCP server.
+"""Catalog tools shared by the agent (src/agent.py) and the MCP server (mcp_server.py).
 
 Plain Python methods that return JSON-serializable dicts, so each caller (LangGraph, MCP)
 only adds its own thin wrapper.
 """
 from qdrant_client import models
 
-from .vectordb import Retriever, is_exact_match, list_categories, search
+from .vectordb import Retriever, build_filter, is_exact_match, list_categories, recommend, search
 
 SNIPPET_CHARS = 220
 
@@ -120,6 +120,17 @@ class CatalogTools:
 
     def compare_products(self, uids: list[str]) -> dict:
         return {"products": [self.get_product(u) for u in uids]}
+
+    def recommend_products(self, uids: list[str], k: int = 5, category: str | None = None,
+                           min_price: float | None = None, max_price: float | None = None) -> dict:
+        """"You might also like": products near the given ones in vector space (MiniLM text), not
+        those products themselves, optionally within the same category / price limits (vectordb.recommend)."""
+        pids = [p for p in (self._point_id(u) for u in uids) if p is not None]
+        if not pids:
+            return {"results": [], "note": "None of those uids is in the catalog."}
+        hits = recommend(self.r.client, self.r.collection, pids, k,
+                         build_filter(category=category, min_price=min_price, max_price=max_price))
+        return {"results": [summarize(h) for h in hits]}
 
     def similar_products(self, uid: str, k: int = 5) -> dict:
         """Nearest neighbours of a product's image (the product itself excluded)."""

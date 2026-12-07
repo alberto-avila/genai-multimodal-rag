@@ -10,7 +10,7 @@ test_mcp_client.py all connect to it over HTTP, so they can run at the same time
 Qdrant allows one process at a time, so stop the server before running the notebook.)
 
 Tools: list_categories, search_products, search_by_image, get_product, compare_products,
-similar_products, plus retrieve / retrieve_by_image (raw hits with full product text, for RAG
+similar_products, recommend_products, plus retrieve / retrieve_by_image (raw hits with full product text, for RAG
 chains). Resources: product://{uid}, catalog://categories. Health check: GET /health.
 Every call is logged to logs/mcp_server.log (tool, arguments, latency, result count).
 """
@@ -178,6 +178,16 @@ async def compare_products(uids: list[str]) -> dict[str, Any]:
 async def similar_products(uid: str, k: int = 5) -> dict[str, Any]:
     """Products that look similar to a given product (nearest neighbours of its image), by uid."""
     return await _run("similar_products", _backend["catalog"].similar_products, uid=uid, k=k)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def recommend_products(uids: list[str], k: int = 5, category: str | None = None,
+                             min_price: float | None = None, max_price: float | None = None) -> dict[str, Any]:
+    """"You might also like": products close to the given ones (by uid, e.g. the results being shown) in
+    text embedding space, excluding those products and near-duplicate variants.
+    category / min_price / max_price: keep the recommendations within the shopper's limits."""
+    return await _run("recommend_products", _backend["catalog"].recommend_products, uids=uids, k=k,
+                      **_filters(category, min_price, max_price))
 
 
 @mcp.tool(annotations=READ_ONLY)

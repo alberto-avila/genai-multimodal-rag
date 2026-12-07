@@ -39,6 +39,7 @@ SUGGESTIONS = {
     ":material/compare_arrows: Compare two drones": "Compare two drones with a camera",
     ":material/help: What can you do?": "Hi! What can you help me with?",
 }
+FILTER_KEYS = ("category", "min_price", "max_price")
 MODE_LABELS = {"hybrid": "Hybrid (MiniLM + BM25)", "dense": "Dense (MiniLM)", "bm25": "BM25 (keywords)",
                "clip": "CLIP text → image", "clip_text": "CLIP text → text"}
 
@@ -126,8 +127,9 @@ def price_label(p: dict) -> str:
     return "Price unknown" if p.get("price_imputed") or p.get("price") is None else f"${p['price']:.2f}"
 
 
-def render_cards(products: list[dict], scores: list[float] | None = None) -> None:
-    """Product cards: image, number, name, price, score and link. Up to 5 per row."""
+def render_cards(products: list[dict], scores: list[float] | None = None, numbered: bool = True) -> None:
+    """Product cards: image, number, name, price, score and link. Up to 5 per row. Recommendations
+    aren't numbered, so "the second one" keeps meaning the answer's second product."""
     for start in range(0, len(products), 5):
         row = products[start:start + 5]
         cols = st.columns(5)
@@ -137,7 +139,8 @@ def render_cards(products: list[dict], scores: list[float] | None = None) -> Non
                 src = img if img and Path(img).exists() else p.get("image_url")
                 if src:
                     st.image(src, width="stretch", alt=p["Product Name"][:80])
-                st.markdown(f"**{i}.** {p['Product Name'][:80]}{'…' if len(p['Product Name']) > 80 else ''}")
+                number = f"**{i}.** " if numbered else ""
+                st.markdown(f"{number}{p['Product Name'][:80]}{'…' if len(p['Product Name']) > 80 else ''}")
                 meta = price_label(p)
                 if scores:
                     meta += f" · score {scores[i - 1]:.3f}"
@@ -162,11 +165,41 @@ def render_history_message(msg: dict) -> None:
         st.markdown(msg["content"])
     if msg.get("products"):
         render_cards(msg["products"], msg.get("scores"))
+    if msg.get("recommended"):
+        render_recommendations(msg["recommended"])
     if msg.get("speech"):
         render_speech(msg["speech"], autoplay=False)
     if msg.get("context"):
         with st.expander("Retrieved context", icon=":material/description:"):
             st.text(msg["context"])
+
+
+def render_recommendations(products: list[dict]) -> None:
+    st.markdown("**You might also like**")
+    render_cards(products, numbered=False)
+
+
+def recommendations(uids: list[str], filters: dict) -> list[dict]:
+    """Nearest neighbours (MiniLM text vectors) of the products shown, within the same price / category
+    limits. Shown under the answer, not told to the LLM. A failure only skips the row."""
+    if not uids or not st.session_state.recommend:
+        return []
+    try:
+        cat = get_tools(st.session_state.mode, st.session_state.rerank)
+        res = cat.recommend_products(uids, k=5, **{k: v for k, v in filters.items() if k in FILTER_KEYS})
+        products = cat.payloads([p["uid"] for p in res.get("results", [])])
+    except Exception as e:
+        st.caption(f"Couldn't load recommendations ({type(e).__name__}).")
+        return []
+    if products:
+        render_recommendations(products)
+    return products
+
+
+def search_filters(trace: list[dict]) -> dict:
+    """The category / price limits of the turn's last text search (so recommendations respect them)."""
+    calls = [c["args"] for c in trace if c["tool"] == "search_products"]
+    return {k: v for k, v in (calls[-1] if calls else {}).items() if k in FILTER_KEYS and v is not None}
 
 
 def render_speech(speech: dict, autoplay: bool) -> None:
@@ -207,9 +240,10 @@ def run_agent_turn(agent: ShoppingAgent, text: str, image) -> dict:
     answer_slot.markdown(answer)
     products = get_tools(st.session_state.mode, st.session_state.rerank).payloads(final["shown"]) if final else []
     render_cards(products)
+    recommended = recommendations(final["shown"], search_filters(final["trace"])) if final else []
     context = "\n\n".join(final["context"]) if final else ""
     return {"role": "assistant", "content": answer, "steps": steps, "steps_label": label,
-            "products": products, "context": context}
+            "products": products, "recommended": recommended, "context": context}
 
 
 def run_chain_turn(chain, text: str, image, filters: dict) -> dict:
@@ -236,10 +270,11 @@ def run_chain_turn(chain, text: str, image, filters: dict) -> dict:
     hits = out.get("products", [])
     scores = [h.get("rerank_score", h["score"]) for h in hits]      # the score that set the order
     render_cards(hits, scores)
+    recommended = recommendations([h["Uniq Id"] for h in hits], used)
     st.caption(f"{time.time() - t0:.1f} s")
     context = "\n\n".join(h["product_text"] for h in hits)
     return {"role": "assistant", "content": buffer, "filters": used, "products": hits,
-            "scores": scores, "context": context}
+            "scores": scores, "recommended": recommended, "context": context}
 
 
 # ----------------------------------------------------------------------------- page
@@ -265,6 +300,9 @@ with st.sidebar:
     st.subheader("Retrieval")
     ss.mode = st.selectbox("Search mode", TEXT_MODES[::-1], format_func=MODE_LABELS.get)
     ss.rerank = st.toggle("Cross-encoder rerank", value=True)
+    ss.recommend = st.toggle("You might also like", value=True,
+                             help="Under each answer, products close in embedding space (MiniLM text) to "
+                                  "the ones shown, within the same price and category limits.")
     if engine == "Fixed chain":
         top_k = st.slider("Products per answer (top k)", 1, 10, cfg.top_k)
         prompt_mode = st.segmented_control("Prompt", ["zero", "few"], default="zero", required=True,

@@ -88,6 +88,8 @@ def main() -> None:
         print("get_product:", cat.get_product(first["uid"])["name"][:60])
         print("compare_products:", [p["name"][:30] for p in cat.compare_products(uids(res)[:2])["products"]])
         print("similar_products:", [p["name"][:30] for p in cat.similar_products(first["uid"], k=3)["results"]])
+        print("recommend_products:", [(p["name"][:30], p["price"]) for p in
+                                      cat.recommend_products(uids(res), k=3, max_price=50)["results"]])
         img = cat.search_by_image(image, k=3)
         print("search_by_image:", img["exact_match"], [p["name"][:30] for p in img["results"]])
         print("retrieve:", [(h["Product Name"][:30], round(h.get("rerank_score", h["score"]), 2))

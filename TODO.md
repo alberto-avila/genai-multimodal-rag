@@ -109,7 +109,7 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 ## P2: Extensions
 
 ### 8. MCP server for the Amazon products (`mcp_server.py`, Python `mcp` SDK / FastMCP)
-- [x] Tools: `search_products`, `search_by_image` (base64, path or URL), `get_product`, `compare_products`, `similar_products`, `list_categories`, plus `retrieve` / `retrieve_by_image` (raw hits for RAG chains). Official SDK `FastMCP`, streamable HTTP.
+- [x] Tools: `search_products`, `search_by_image` (base64, path or URL), `get_product`, `compare_products`, `similar_products`, `recommend_products`, `list_categories`, plus `retrieve` / `retrieve_by_image` (raw hits for RAG chains). Official SDK `FastMCP`, streamable HTTP.
 - [x] Resources: `product://{uid}` (the full stored product) and `catalog://categories`; `GET /health`; a log per call in `logs/`.
 - [x] Expose the same tools as the agent (item 7) from `src/tools.py` rather than copying them. `src/mcp_client.py` (`MCPCatalog`, `MCPRetriever`) has the same interface, so the agent and the chain run unchanged over MCP.
 - [x] The Streamlit app calls it (and starts it if it isn't running). `test_mcp_client.py`: discovery, every tool and resource, and a parity / latency check against in-process.
@@ -122,8 +122,9 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [ ] Use Pixtral (available on the Mistral API) to caption the uploaded image, then run hybrid search on the caption plus the CLIP image vector. This helps when the exact product isn't in the catalog ("find me something similar to this").
 
 ### 10. Recommendations
-- [ ] "Similar products" (nearest neighbors on the image vector).
-- [ ] "Frequently paired with" from category or co-occurrence data.
+- [x] "You might also like" under each answer in the app: nearest neighbours of the products shown (`vectordb.recommend`, MCP tool `recommend_products`), per product and interleaved, skipping near-duplicate variants, within the search's price and category limits. MiniLM text neighbours stay in the product's category most often (37% same specific category on 200 random products, vs 27% fused with CLIP image and 17% image alone; Section 10), so text is the default.
+- [ ] Section 10 hasn't run in the notebook yet (the numbers above come from the same function run as a script); it will on the next full run.
+- [ ] Dropped for now: "frequently paired with" (the dataset has no co-purchase data).
 
 ### 11. Voice input and output (speech-to-text and text-to-speech)
 - [x] **Speech-to-text:** the chat box records (`st.chat_input(accept_audio=True)`), Whisper `small.en` transcribes locally (transformers, no ffmpeg). Adapted from *agentic_voice_to_voice* (`asr.py`).

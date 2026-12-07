@@ -128,6 +128,58 @@ def search_fused(client, name, branches: list[tuple], k: int = 5, candidates: in
     return _hits(res)
 
 
+# MiniLM text neighbours stay in the product's category most often (Section 10: 37% same specific category,
+# vs 27% with the CLIP image vector fused in and 17% image alone), and one query is ~4× faster than RRF.
+REC_VECTORS = ("text_dense",)
+
+
+def _near_duplicate(a: str, b: str, threshold: float = 0.8) -> bool:
+    """Variants of the same item: titles that start with the same three words (the dozens of 'MightySkins
+    Skin Compatible with …' items) or are nearly identical (colour, size, design)."""
+    from difflib import SequenceMatcher
+    a, b = a.lower(), b.lower()
+    return a.split()[:3] == b.split()[:3] or SequenceMatcher(None, a[:80], b[:80]).ratio() >= threshold
+
+
+def recommend(client, name, ids: list[int], k: int = 5, flt: models.Filter | None = None,
+              using: tuple[str, ...] = REC_VECTORS, candidates: int = 20, max_seeds: int = 3) -> list[dict]:
+    """Products near the given points (never the points themselves), for "You might also like".
+    Each of the first `max_seeds` ids gets its own neighbours: RRF of the nearest neighbours on each
+    vector in `using` (or plain nearest neighbours for one vector). Averaging the seeds' vectors instead
+    blends unrelated products into a muddle. The seeds' lists are interleaved (first seed first), skipping
+    near-duplicate titles of the seeds and of each other. `flt` (e.g. the search's price limit) applies too."""
+    if not ids:
+        return []
+    seeds = ids[:max_seeds]
+    exclude = models.Filter(must=flt.must if flt else None,
+                            must_not=[models.HasIdCondition(has_id=list(ids))])
+    lists = []
+    for seed in seeds:
+        query = models.RecommendQuery(recommend=models.RecommendInput(positive=[seed]))
+        if len(using) == 1:
+            res = client.query_points(name, query=query, using=using[0], limit=candidates,
+                                      query_filter=exclude, with_payload=True)
+        else:
+            res = client.query_points(name, prefetch=[models.Prefetch(query=query, using=u, limit=candidates,
+                                                                      filter=exclude) for u in using],
+                                      query=models.FusionQuery(fusion=models.Fusion.RRF), limit=candidates,
+                                      query_filter=exclude, with_payload=True)
+        lists.append(res.points)
+    titles = [p.payload["Product Name"] for p in client.retrieve(name, seeds, with_payload=["Product Name"])]
+    out, seen = [], set()
+    for rank in range(candidates):
+        for pts in lists:
+            if rank >= len(pts) or len(out) >= k:
+                continue
+            p = pts[rank]
+            if p.id in seen or any(_near_duplicate(p.payload["Product Name"], t) for t in titles):
+                continue
+            seen.add(p.id)
+            titles.append(p.payload["Product Name"])
+            out.append({"score": p.score, **p.payload})
+    return out
+
+
 def rerank_hits(query: str, hits: list[dict], reranker, top_n: int = 5) -> list[dict]:
     """Re-score (query, product_text) pairs with the cross-encoder and keep the best top_n."""
     if not hits:

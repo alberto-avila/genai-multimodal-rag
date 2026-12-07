@@ -720,3 +720,39 @@ def eval_spoken_replies(voice, answers: list[str]) -> pd.DataFrame:
                      "duration_sec": out["duration_sec"], "under_15s": (out["duration_sec"] or 0) <= 15,
                      "added_sec": out["total_seconds"]})
     return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- Section 10: recommendations
+REC_VARIANTS = {"image (CLIP)": ("image",), "text (MiniLM)": ("text_dense",), "image + text (RRF)": ("image", "text_dense")}
+
+
+def _leaf(p: dict) -> str:
+    return p["category_path"].split("|")[-1].strip()
+
+
+def eval_recommendations(retriever: Retriever, n: int = 200, k: int = 5, seed: int = 0,
+                         variants: dict = REC_VARIANTS) -> pd.DataFrame:
+    """No labels exist for "you might also like", so this measures proxies, per vector choice, for the
+    k recommendations of n random products (one seed each):
+    same_leaf / same_main: share in the seed's most specific / top-level category (relevant, but too high
+    means no variety); distinct_leaves: categories among the k (variety); ms: latency per seed."""
+    from .vectordb import recommend
+    c, name = retriever.client, retriever.collection
+    total = c.count(name).count
+    ids = np.random.default_rng(seed).choice(total, size=min(n, total), replace=False).tolist()
+    seeds = {p.id: p.payload for p in c.retrieve(name, ids, with_payload=True)}
+    rows = {}
+    for label, using in variants.items():
+        leaf, main, distinct, ms = [], [], [], []
+        for pid, sp in seeds.items():
+            t0 = time.perf_counter()
+            recs = recommend(c, name, [pid], k, using=using)
+            ms.append(1000 * (time.perf_counter() - t0))
+            if not recs:
+                continue
+            leaf.append(np.mean([_leaf(r) == _leaf(sp) for r in recs]))
+            main.append(np.mean([r["main_category"] == sp["main_category"] for r in recs]))
+            distinct.append(len({_leaf(r) for r in recs}))
+        rows[label] = {"same_leaf": np.mean(leaf), "same_main": np.mean(main),
+                       "distinct_leaves": np.mean(distinct), "ms": np.median(ms), "n": len(leaf)}
+    return pd.DataFrame(rows).T
