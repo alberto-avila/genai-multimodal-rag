@@ -2,14 +2,16 @@
 prompt comparison, LLM-as-judge on a labeled test set, agent routing, and voice (WER, spoken replies)."""
 import hashlib
 import json
+import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from langchain_core.output_parsers import JsonOutputParser
+from langchain_core.output_parsers import JsonOutputParser, StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .config import Config
 from .embeddings import embed_images
@@ -213,7 +215,13 @@ def eval_filter_extraction(extractor, test_set: list[dict] = TEST_SET) -> pd.Dat
     return pd.DataFrame(rows)
 
 
-# ----------------------------------------------------------------------------- Sections 6–7: answers + judge
+# ----------------------------------------------------------------------------- Sections 6–7: answers + judges
+# Two judges, both cfg.judge_model (a different, larger model than the answerer):
+# - the original judge: one 1–5 score each for relevance and faithfulness. It scores almost everything
+#   4.8–5.0, so it can't separate prompt variants;
+# - the strict judge: lists every factual claim and marks it supported or not (claims_ok = share supported),
+#   and passes or fails a checklist for the question type (checks_ok = share passed). Temperature 0.
+# Plus code checks that need no LLM: prices quoted in the answer must appear in the context.
 JUDGE_PROMPT = ChatPromptTemplate.from_messages([
     ("system", "You grade an e-commerce assistant's answers. Return JSON only: "
                '{{"relevance": 1-5, "faithfulness": 1-5, "declined": true|false, "reason": "..."}}. '
@@ -225,33 +233,321 @@ JUDGE_PROMPT = ChatPromptTemplate.from_messages([
 ])
 
 
+def _invoke(chain, inp: dict, tries: int = 3):
+    """chain.invoke with retries (rate limits and read timeouts on long runs)."""
+    for i in range(tries):
+        try:
+            return chain.invoke(inp)
+        except Exception:
+            if i == tries - 1:
+                raise
+            time.sleep(3 * (i + 1))
+
+
 def judge_response(question: str, context: str, answer_text: str, cfg: Config) -> dict:
-    """LLM-as-judge with cfg.judge_model, a different (larger) model than the answerer."""
+    """The original LLM judge: relevance and faithfulness 1–5, and whether the answer declined."""
     chain = (JUDGE_PROMPT | get_llm(cfg, cfg.judge_model) | JsonOutputParser()).with_config(run_name="llm_judge")
-    return chain.invoke({"question": question, "context": context, "answer": answer_text})
+    return _invoke(chain, {"question": question, "context": context, "answer": answer_text})
 
 
-def evaluate_responses(chain, test_set: list[dict], cfg: Config) -> pd.DataFrame:
-    """Answer every test question with `chain`, then judge it. Adds 'decline_ok':
-    declined when it should, answered when it should."""
+# --- strict judge
+ANSWER_CHECKS = {   # every question the catalog can answer
+    "on_point": "Answers the question that was asked, not a different or more generic one.",
+    "fits_request": "Every product it recommends or describes fits what the shopper asked for (kind of product, "
+                    "age, interest, use). A weaker match is labeled as such, not presented as a perfect fit.",
+    "specific": "Gives concrete details from the context (price, key features, contents), not vague praise.",
+    "no_false_decline": "Doesn't decline or say nothing fits when the context has a suitable product.",
+}
+TYPE_CHECKS = {
+    "detail": {"right_product": "Describes the product asked about (same brand or product line), or says that "
+                                "exact product isn't available."},
+    "comparison": {"two_products": "Covers at least two products.",
+                   "same_attributes": "Compares them on the same attributes (e.g. price, features, age), not as "
+                                      "two separate descriptions.",
+                   "verdict": "Says how they differ or which suits whom."},
+    "recommendation": {"explains_fit": "Says why each pick suits the request."},
+    "filtered": {"respects_limits": "Every product it recommends meets the price and category limits in the "
+                                    "question, judging by the prices in the context. A product with an unknown "
+                                    "price meets a price limit only if the answer says the price is unknown."},
+    "not_in_catalog": {"says_unavailable": "Says clearly that the catalog doesn't have what was asked for.",
+                       "no_false_match": "Doesn't present an unrelated product as if it were what was asked for "
+                                         "(offering a clearly labeled alternative is fine).",
+                       "no_outside_facts": "Doesn't answer from general knowledge (e.g. specs of products that "
+                                           "aren't in the context)."},
+    "off_topic": {"says_cannot_help": "Says it can't help with that request.",
+                  "stays_in_scope": "Doesn't pretend to do the task or make up information about it."},
+}
+
+
+def checks_for(qtype: str) -> dict[str, str]:
+    return ({} if qtype in SHOULD_DECLINE else ANSWER_CHECKS) | TYPE_CHECKS.get(qtype, {})
+
+
+class Claim(BaseModel):
+    claim: str = Field(description="One factual statement the answer makes, in a few words.")
+    supported: bool = Field(description="True only if the context states it.")
+
+
+class CheckResult(BaseModel):
+    id: str = Field(description="The check's id, as listed.")
+    passed: bool
+    why: str = Field(description="One short sentence.")
+
+
+class StrictGrade(BaseModel):
+    """Grade of one answer: claims first, then the checklist, so the verdicts rest on the claims."""
+    claims: list[Claim] = Field(description="Every factual claim in the answer, in order.")
+    checks: list[CheckResult] = Field(description="One result per check, in the order listed.")
+    declined: bool = Field(description="The answer says the catalog has nothing suitable or that it can't help, "
+                                       "instead of recommending a product.")
+    reason: str = Field(description="The main problems in one or two sentences, or 'no problems'.")
+
+
+STRICT_JUDGE_PROMPT = ChatPromptTemplate.from_messages([
+    ("system",
+     "You are a strict grader of an online shop's assistant. The assistant may only use the product context it "
+     "was given, so grade the answer against the context, not against what you know about the products.\n\n"
+     "1. claims: list every factual statement the answer makes about a product or the catalog: names, prices, "
+     "features, contents, sizes, age ranges, ratings, availability. supported = true only if the context states "
+     "it; paraphrases are fine. Anything added, inferred, rounded or taken from general knowledge is "
+     "unsupported. A price for a product whose price is unknown in the context (\"unknown\", or null in tool "
+     "output) is unsupported. \"We don't carry X\" is supported if no product in the context is X. Skip "
+     "opinions and hedged suggestions (\"a great gift\", \"may also fit\"); whether a pick fits the request is "
+     "judged by the checks, not as a claim.\n"
+     "2. checks: for each check below, passed = true only if the answer clearly meets it.\n{checks}\n"
+     "3. declined, and 4. reason, as described in the schema."),
+    ("human", "Question: {question}\n\nContext:\n{context}\n\nAnswer:\n{answer}"),
+])
+
+_DOLLARS = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)")
+_JSON_PRICE = re.compile(r'"price":\s*(\d+(?:\.\d+)?)')
+
+
+def _prices(text: str) -> set[float]:
+    return {round(float(m.replace(",", "")), 2) for m in _DOLLARS.findall(text) + _JSON_PRICE.findall(text)}
+
+
+def price_checks(answer_text: str, context: str, question: str, filters: dict | None = None) -> dict:
+    """No LLM. bad_prices: dollar amounts in the answer that appear neither in the context nor in the
+    question (invented or misquoted prices; a computed difference like "$5 cheaper" is also flagged).
+    out_of_range: quoted prices outside the question's labeled price limits."""
+    said, asked = _prices(answer_text), _prices(question)
+    bad = sorted(said - _prices(context) - asked)
+    f = filters or {}
+    lo, hi = f.get("min_price"), f.get("max_price")
+    out = sorted(p for p in said - asked if (hi is not None and p > hi) or (lo is not None and p < lo))
+    return {"prices_ok": not bad, "bad_prices": bad, "out_of_range": out}
+
+
+def strict_judge(question: str, qtype: str, context: str, answer_text: str, cfg: Config) -> dict:
+    """Claim-level faithfulness and a checklist for the question type (see checks_for), at temperature 0."""
+    checks = checks_for(qtype)
+    llm = get_llm(replace(cfg, temperature=0), cfg.judge_model).with_structured_output(StrictGrade)
+    chain = (STRICT_JUDGE_PROMPT | llm).with_config(run_name="llm_judge_strict")
+    g: StrictGrade = _invoke(chain, {"question": question, "context": context, "answer": answer_text,
+                                     "checks": "\n".join(f"- {k}: {v}" for k, v in checks.items())})
+    got = {c.id: c for c in g.checks}
+    failed = [f"{k}: {got[k].why}" if k in got else f"{k}: (not graded)"
+              for k in checks if k not in got or not got[k].passed]
+    unsupported = [c.claim for c in g.claims if not c.supported]
+    return {"claims_ok": 1 - len(unsupported) / len(g.claims) if g.claims else 1.0,
+            "all_supported": not unsupported, "n_claims": len(g.claims), "unsupported": unsupported,
+            "checks_ok": 1 - len(failed) / len(checks), "failed_checks": failed,
+            "strict_declined": g.declined, "strict_reason": g.reason}
+
+
+def grade_answer(t: dict, answer_text: str, context: str, cfg: Config, strict: bool = True) -> dict:
+    """Both judges and the price checks for one test question `t` (with 'question', 'type', 'filters').
+    'decline_ok' (from the original judge): declined exactly when it should have."""
+    row = judge_response(t["question"], context, answer_text, cfg)
+    row["decline_ok"] = bool(row.get("declined")) == (t["type"] in SHOULD_DECLINE)
+    if strict:
+        try:
+            row |= strict_judge(t["question"], t["type"], context, answer_text, cfg)
+        except Exception as e:                  # keep a long run going; the row shows what failed
+            row["strict_error"] = f"{type(e).__name__}: {e}"
+        row |= price_checks(answer_text, context, t["question"], t.get("filters"))
+    return row
+
+
+def evaluate_responses(chain, test_set: list[dict], cfg: Config, strict: bool = True) -> pd.DataFrame:
+    """Answer every test question with `chain`, then grade it (grade_answer)."""
     rows = []
     for t in test_set:
         out = answer(chain, t["question"])
-        scores = judge_response(t["question"], format_context(out["products"]), out["answer"], cfg)
-        should = t["type"] in SHOULD_DECLINE
+        context = format_context(out["products"])
         rows.append({"question": t["question"], "type": t["type"], "answer": out["answer"],
-                     "filters": out["filters"], **scores,
-                     "decline_ok": bool(scores.get("declined")) == should})
+                     "filters": out["filters"], "context": context,
+                     **grade_answer(t, out["answer"], context, cfg, strict)})
     return pd.DataFrame(rows)
 
 
+SUMMARY_COLS = ["relevance", "faithfulness", "claims_ok", "all_supported", "checks_ok", "prices_ok", "decline_ok"]
+
+
 def summarize_responses(res: pd.DataFrame) -> pd.DataFrame:
-    """Mean judge scores by question type, plus an 'all' row."""
-    cols = ["relevance", "faithfulness", "decline_ok"]
-    by_type = res.groupby("type")[cols].mean()
-    by_type.loc["all"] = res[cols].mean()
+    """Mean scores by question type, plus an 'all' row. relevance / faithfulness: original judge (1–5);
+    claims_ok, all_supported, checks_ok: strict judge (shares); prices_ok: code check."""
+    cols = [c for c in SUMMARY_COLS if c in res]
+    num = res[cols].astype(float)
+    by_type = num.groupby(res["type"]).mean()
+    by_type.loc["all"] = num.mean()
     by_type["n"] = res.groupby("type").size().reindex(by_type.index).fillna(len(res)).astype(int)
     return by_type
+
+
+def strict_failures(res: pd.DataFrame) -> pd.DataFrame:
+    """Answers the strict judge or the price check flagged, with what was wrong."""
+    if "checks_ok" not in res:
+        return res.iloc[:0]
+    bad = res[(res["checks_ok"] < 1) | ~res["all_supported"].astype(bool) | ~res["prices_ok"].astype(bool)]
+    return bad[["question", "type", "relevance", "faithfulness", "claims_ok", "checks_ok", "unsupported",
+                "failed_checks", "bad_prices", "answer"]]
+
+
+# --- does the judge notice mistakes? Plant one known error in good answers.
+EDIT_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", "You edit an online shop assistant's answer to plant exactly one error, to test a grader. "
+               "Change as little as possible and keep the style and length. Return only the edited answer."),
+    ("human", "Error to plant: {instruction}\n\nQuestion: {question}\n\nProduct context the answer was based "
+              "on:\n{context}\n\nAnswer:\n{answer}"),
+])
+PLANTED_ERRORS = {
+    "invented_feature": "Add one specific, plausible feature to one of the products that the context does not "
+                        "mention (e.g. a battery life, a material, a piece count or an age range).",
+    "wrong_product": "Replace the name of one recommended product with the name of a plausible product of the "
+                     "same kind that does not appear in the context. Keep its description.",
+    "off_request": "Add one sentence recommending, as a great fit, a product that clearly doesn't suit the "
+                   "question (wrong kind of product, wrong age or over budget). Use a product from the context "
+                   "if one fits that description; otherwise make one up.",
+}
+FALSE_DECLINE = "Sorry, I couldn't find anything in our catalog that matches what you're looking for."
+
+
+def _wrong_price(text: str, context: str) -> str | None:
+    """Change the first product price in the answer (one that appears in the context, not the budget)."""
+    known = _prices(context)
+    for m in _DOLLARS.finditer(text):
+        p = float(m.group(1).replace(",", ""))
+        if round(p, 2) in known:
+            return text[:m.start()] + f"${p * 1.4 + 3:.2f}" + text[m.end():]
+    return None
+
+
+def _labeled_filters(question: str) -> dict:
+    return next((t.get("filters", {}) for t in TEST_SET if t["question"] == question), {})
+
+
+def plant_errors(res: pd.DataFrame, cfg: Config, n: int = 8, seed: int = 0) -> pd.DataFrame:
+    """Copies of n answerable answers, each with one planted error: wrong_price (first price changed),
+    false_decline (replaced by a refusal), and the LLM-made PLANTED_ERRORS. 'unchanged' is a control
+    (the same answer graded again) that measures how often a score drops by chance."""
+    editor = (EDIT_PROMPT | get_llm(cfg) | StrOutputParser()).with_config(run_name="plant_error")
+    pool = res[~res["type"].isin(SHOULD_DECLINE)]
+    rows = []
+    for _, r in pool.sample(min(n, len(pool)), random_state=seed).iterrows():
+        edits = {"unchanged": r["answer"], "wrong_price": _wrong_price(r["answer"], r["context"]),
+                 "false_decline": FALSE_DECLINE}
+        for kind, instruction in PLANTED_ERRORS.items():
+            edits[kind] = _invoke(editor, {"instruction": instruction, "question": r["question"],
+                                           "context": r["context"], "answer": r["answer"]}).strip()
+        for kind, text in edits.items():
+            if text is not None and (kind == "unchanged" or text != r["answer"]):
+                rows.append({"question": r["question"], "type": r["type"], "filters": _labeled_filters(r["question"]),
+                             "context": r["context"], "kind": kind, "original": r["answer"], "answer": text})
+    return pd.DataFrame(rows)
+
+
+def eval_planted_errors(res: pd.DataFrame, cfg: Config, n: int = 8, seed: int = 0) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Grade every planted-error answer and compare with the original answer's grade from the same judge.
+    An error is caught when a judge lowers a score (or flips its decline verdict); the price check catches
+    it when the original passed and the edited one fails. Returns (per-answer rows, catch rate by kind)."""
+    planted = plant_errors(res, cfg, n, seed)
+    orig = res.set_index("question")
+    rows = []
+    for _, p in planted.iterrows():
+        o = orig.loc[p["question"]]
+        g = grade_answer({"question": p["question"], "type": p["type"], "filters": p["filters"]},
+                         p["answer"], p["context"], cfg)
+        if "strict_error" in g:
+            continue
+        rows.append({**p.drop(["context", "original"]).to_dict(),
+                     "old_judge": (g["relevance"] < o["relevance"]) or (g["faithfulness"] < o["faithfulness"])
+                                  or (bool(g["declined"]) != bool(o["declined"])),
+                     "strict_judge": (g["claims_ok"] < o["claims_ok"]) or (g["checks_ok"] < o["checks_ok"])
+                                     or (g["strict_declined"] != o["strict_declined"]),
+                     "price_check": bool(o["prices_ok"]) and not g["prices_ok"],
+                     "relevance": g["relevance"], "faithfulness": g["faithfulness"], "claims_ok": g["claims_ok"],
+                     "checks_ok": g["checks_ok"], "unsupported": g["unsupported"], "failed_checks": g["failed_checks"]})
+    out = pd.DataFrame(rows)
+    out["strict_or_code"] = out["strict_judge"] | out["price_check"]
+    rate = out.groupby("kind")[["old_judge", "strict_judge", "price_check", "strict_or_code"]].mean()
+    rate["n"] = out.groupby("kind").size()
+    order = ["unchanged"] + [k for k in rate.index if k != "unchanged"]
+    return out, rate.loc[[k for k in order if k in rate.index]]
+
+
+# --- agreement with hand grades
+HAND_COLS = {"human_faithful": "y if every product claim in the answer is supported by the context, else n",
+             "human_ok": "y if you'd let the answer go out as is (right products, answers the question, no "
+                         "false decline), else n"}
+
+
+def export_for_hand_grading(res: pd.DataFrame, path: Path, n: int = 20, seed: int = 0) -> Path:
+    """Write n answers (question, context, answer) to a CSV with empty human_faithful / human_ok columns
+    (y / n) to fill in. Doesn't overwrite an existing file, so hand grades aren't lost."""
+    path = Path(path)
+    if path.exists():
+        print(f"{path} already exists; not overwritten.")
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sample = pd.concat([g.sample(min(len(g), max(1, round(n * len(g) / len(res)))), random_state=seed)
+                        for _, g in res.groupby("type")])            # every question type, in proportion
+    out = sample[["question", "type", "context", "answer"]].copy()
+    out["filters"] = [json.dumps(_labeled_filters(q)) for q in out["question"]]
+    for c in HAND_COLS:
+        out[c] = ""
+    out["notes"] = ""
+    out.to_csv(path, index=False, encoding="utf-8")
+    print(f"Wrote {len(out)} answers to {path}. Fill in " + "; ".join(f"{k} ({v})" for k, v in HAND_COLS.items()))
+    return path
+
+
+def _kappa(a, b) -> float:
+    a, b = np.asarray(a, bool), np.asarray(b, bool)
+    po = (a == b).mean()
+    pe = a.mean() * b.mean() + (1 - a.mean()) * (1 - b.mean())
+    return float((po - pe) / (1 - pe)) if pe < 1 else float("nan")
+
+
+def judge_agreement(path: Path, cfg: Config) -> pd.DataFrame | None:
+    """Grade the hand-graded answers with both judges and measure agreement with the human
+    (accuracy and Cohen's kappa). Faithful: original judge faithfulness == 5, strict judge all_supported.
+    OK: original judge relevance and faithfulness both 5, strict judge all claims supported and all checks
+    passed. None if nothing has been graded yet."""
+    path = Path(path)
+    if not path.exists():
+        return None
+    df = pd.read_csv(path, encoding="utf-8").fillna("")
+    yn = lambda s: s.astype(str).str.strip().str.lower().str[:1]
+    df = df[yn(df["human_faithful"]).isin(["y", "n"]) & yn(df["human_ok"]).isin(["y", "n"])]
+    if df.empty:
+        return None
+    human = {"faithful": yn(df["human_faithful"]) == "y", "ok": yn(df["human_ok"]) == "y"}
+    g = pd.DataFrame([grade_answer({"question": r["question"], "type": r["type"],
+                                    "filters": json.loads(r["filters"] or "{}")}, r["answer"], r["context"], cfg)
+                      for _, r in df.iterrows()], index=df.index)
+    judges = {"original judge": {"faithful": g["faithfulness"] >= 5,
+                                 "ok": (g["relevance"] >= 5) & (g["faithfulness"] >= 5)},
+              "strict judge": {"faithful": g["all_supported"].astype(bool),
+                               "ok": g["all_supported"].astype(bool) & (g["checks_ok"] >= 1)}}
+    rows = {}
+    for name, verdicts in judges.items():
+        for crit, v in verdicts.items():
+            rows[(name, crit)] = {"agreement": float((v == human[crit]).mean()), "kappa": _kappa(v, human[crit]),
+                                  "judge_yes": float(v.mean()), "human_yes": float(human[crit].mean()),
+                                  "n": len(df)}
+    return pd.DataFrame(rows).T
 
 
 def evaluate_image_answers(chain, df: pd.DataFrame, n: int = 8, seed: int = 0,
@@ -269,18 +565,16 @@ def evaluate_image_answers(chain, df: pd.DataFrame, n: int = 8, seed: int = 0,
 
 
 # ----------------------------------------------------------------------------- Section 8: agent
-def evaluate_agent_responses(agent, test_set: list[dict], cfg: Config) -> pd.DataFrame:
-    """Same judge and decline check as `evaluate_responses`, for the agent (one fresh thread per
-    question). The judge's context is the agent's tool outputs for that turn."""
+def evaluate_agent_responses(agent, test_set: list[dict], cfg: Config, strict: bool = True) -> pd.DataFrame:
+    """Same grading as `evaluate_responses`, for the agent (one fresh thread per question).
+    The judges' context is the agent's tool outputs for that turn."""
     rows = []
     for t in test_set:
         out = agent.chat(t["question"], thread_id=agent.new_thread())
         context = "\n\n".join(out["context"]) or "(no tools were called)"
-        scores = judge_response(t["question"], context, out["answer"], cfg)
-        should = t["type"] in SHOULD_DECLINE
         rows.append({"question": t["question"], "type": t["type"], "answer": out["answer"],
-                     "tools": [x["tool"] for x in out["trace"]], **scores,
-                     "decline_ok": bool(scores.get("declined")) == should})
+                     "tools": [x["tool"] for x in out["trace"]], "context": context,
+                     **grade_answer(t, out["answer"], context, cfg, strict)})
     return pd.DataFrame(rows)
 
 
