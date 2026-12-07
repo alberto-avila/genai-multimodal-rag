@@ -136,13 +136,19 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [ ] Record 10–20 real questions with a microphone (different speakers, background noise) and pass them as `clips` to `eval_transcription`: the round trip is optimistic.
 - [ ] Try the app's microphone in the browser (not covered by the headless tests).
 
+### 12. Fine-tuning (after the prompt work in item 6)
+Decision (2026-12-06): prompts first. Fine-tune only what prompts can't fix, and measure each change against the current numbers.
+- [ ] **CLIP first** (the weakest numbers: second-photo image search R@1 0.40, CLIP text→image R@1 0.365, vs 0.855 for hybrid text search). Contrastive fine-tune of ViT-B/32 on the catalog's image–title pairs, which fits the 8 GB RTX 5060. Split by product, so the evaluation products (second images, shopper queries) are never trained on. Then re-embed, rebuild the collection (bump `INDEX_VERSION` / the model name in the cache key), and re-run Section 4 for a before/after table. This also helps photo questions and `is_exact_match`, whose thresholds would need recalibrating.
+- [ ] Optional: fine-tune the cross-encoder or MiniLM on the LLM-written shopper queries (cheap with sentence-transformers). The gain will look inflated, because those queries share words with the product text.
+- [ ] Optional, LLM: Mistral Small 3 (24B) can't be fine-tuned on an 8 GB GPU (QLoRA needs about 16 GB or more), and a local 7–8B model would likely call tools worse than the API model. If an LLM fine-tune is wanted for the report, use Mistral's hosted fine-tuning API on a small model, trained on answers from Mistral Large rather than on `TEST_SET` (36 questions, and they're the evaluation). Compare it with the base model using the strict judge (`all_supported`, `checks_ok`), as an experiment rather than for the app.
+
 ## P3: Engineering and the report
 
-- [ ] **12. Reproducibility:** pin versions in `requirements.txt` (transformers 5 has already broken things once), add a `Makefile` or `scripts/build_index.py`, and add a small smoke test (index 50 products, run one query).
-- [ ] **13. Guardrails:** prompt-injection handling (product descriptions are untrusted text placed in the prompt) and a fallback message when the API fails. The bot already declines off-topic and not-in-catalog questions (8/8 in the test set). The judged run hit one Mistral read timeout, which the client retried.
-- [ ] **14. Speed and cost tracking:** retrieval latency per mode is in the ablation table (dense ~30 ms, hybrid + rerank ~550 ms in embedded Qdrant). Still to do: LLM time and token cost per query from LangSmith, embedding throughput on CPU vs GPU, and hybrid latency in Qdrant server mode.
-- [ ] **15. Error analysis:** collect 10–20 failure cases and sort them into retrieval misses, CLIP truncation, wrong category, catalog gaps, false declines, or hallucination. Candidates so far: CLIP text→image returning a hoverboard for "wireless bluetooth headphones", the headphones catalog gap, the false decline on the car-ride question, the extra `Toys & Games` filter on "Jigsaw puzzles over $15", and the shopper queries that miss in the ablation. This makes strong report material.
-- [ ] **16. Report and README:** architecture diagram (the README has one for hybrid retrieval; update it for the agent and MCP), dataset statistics before and after expansion (5k sample → 9,975 products), ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
+- [ ] **13. Reproducibility:** pin versions in `requirements.txt` (transformers 5 has already broken things once), add a `Makefile` or `scripts/build_index.py`, and add a small smoke test (index 50 products, run one query).
+- [ ] **14. Guardrails:** prompt-injection handling (product descriptions are untrusted text placed in the prompt) and a fallback message when the API fails. The bot already declines off-topic and not-in-catalog questions (8/8 in the test set). The judged run hit one Mistral read timeout, which the client retried.
+- [ ] **15. Speed and cost tracking:** retrieval latency per mode is in the ablation table (dense ~30 ms, hybrid + rerank ~550 ms in embedded Qdrant). Still to do: LLM time and token cost per query from LangSmith, embedding throughput on CPU vs GPU, and hybrid latency in Qdrant server mode.
+- [ ] **16. Error analysis:** collect 10–20 failure cases and sort them into retrieval misses, CLIP truncation, wrong category, catalog gaps, false declines, or hallucination. Candidates so far: CLIP text→image returning a hoverboard for "wireless bluetooth headphones", the headphones catalog gap, the false decline on the car-ride question, the extra `Toys & Games` filter on "Jigsaw puzzles over $15", and the shopper queries that miss in the ablation. This makes strong report material.
+- [ ] **17. Report and README:** architecture diagram (the README has one for hybrid retrieval; update it for the agent and MCP), dataset statistics before and after expansion (5k sample → 9,975 products), ablation tables, prompt comparison, screenshots and a short demo video, limitations, and future work. Update the README roadmap to match.
 
 ## Suggested order
 
@@ -152,5 +158,6 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 4. ~~Agentic routing (7), with its tools in `src/tools.py`~~ (done)
 5. ~~Streamlit (4), running the agent~~ (done)
 6. ~~MCP server (8), reusing the same tools~~ (done; the app runs through it)
-7. Extensions (9–10) as time allows; voice (11) is done
-8. Report (16) throughout
+7. Extensions (9–10) as time allows; voice (11) and recommendations (10) are done
+8. Fine-tuning (12), CLIP first, once the prompts (6) are settled
+9. Report (17) throughout

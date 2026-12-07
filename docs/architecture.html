@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture: multimodal e-commerce assistant</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1f; --muted: #5f6368; --line: #d5d5d0;
+    --client: #2f6fde; --serve: #7b3fc4; --llm: #c2410c; --retr: #0f766e; --store: #475569;
+    --offline: #a16207; --eval: #be185d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16171a; --panel: #1f2125; --ink: #ececec; --muted: #a0a4ab; --line: #3a3d43;
+            --client: #6b9cff; --serve: #b48cf0; --llm: #fb923c; --retr: #2dd4bf; --store: #94a3b8;
+            --offline: #facc15; --eval: #f472b6; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 48px 0 6px; }
+  h3 { font-size: 15px; margin: 0 0 6px; }
+  p.lead { color: var(--muted); margin: 0 0 20px; max-width: 900px; }
+  p.note { color: var(--muted); margin: 4px 0 16px; max-width: 900px; }
+  code { font: 12.5px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace;
+         background: color-mix(in srgb, var(--line) 45%, transparent); padding: 1px 4px; border-radius: 4px; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+
+  /* layered diagram */
+  .layer { position: relative; border: 1px solid var(--line); border-left: 5px solid var(--c);
+           background: var(--panel); border-radius: 10px; padding: 14px 16px 16px; }
+  .layer > .tag { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+                  color: var(--c); margin-bottom: 10px; }
+  .row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  .box { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
+  .box h3 { color: var(--ink); }
+  .box h3 small { font-weight: 400; color: var(--muted); }
+  .box ul { margin: 4px 0 0; padding-left: 18px; font-size: 13.5px; }
+  .box li { margin: 2px 0; }
+  .box p { margin: 2px 0; font-size: 13.5px; }
+  .box.wide { grid-column: 1 / -1; }
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13.5px; margin-top: 4px; }
+  .flow b { font-weight: 600; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px;
+            background: var(--panel); }
+  .flow i { color: var(--muted); font-style: normal; }
+
+  .link { display: flex; align-items: center; gap: 10px; margin: 0 0 0 28px; padding: 6px 0;
+          color: var(--muted); font-size: 13px; }
+  .link::before { content: ""; width: 2px; height: 30px; background: var(--line); }
+  .link .arrow { font-size: 16px; color: var(--ink); }
+
+  .two { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; background: color-mix(in srgb, var(--line) 35%, var(--panel)); }
+  tr:last-child td { border-bottom: none; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .pipeline { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+  .pipeline .box { flex: 1 1 150px; }
+  .pipeline .sep { align-self: center; color: var(--muted); font-size: 18px; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Multimodal e-commerce assistant: architecture</h1>
+<p class="lead">A shopping chatbot over 9,975 Amazon products (2020). Shoppers can type a question, say it, or attach a photo.
+A LangGraph agent decides what to do on each turn and answers with Mistral Small 3. It reaches the catalog only through an
+MCP server, which runs hybrid text search, CLIP image search and recommendations over an embedded Qdrant index.
+The LLM is text-only: images and audio become search results or text before it sees them.</p>
+
+<div class="legend">
+  <span style="--c: var(--client)">Clients and UI</span>
+  <span style="--c: var(--llm)">LLM orchestration (Mistral API)</span>
+  <span style="--c: var(--serve)">MCP server</span>
+  <span style="--c: var(--retr)">Retrieval</span>
+  <span style="--c: var(--store)">Storage and models</span>
+  <span style="--c: var(--offline)">Offline indexing</span>
+  <span style="--c: var(--eval)">Evaluation and tracing</span>
+</div>
+
+<!-- ===================================================================== online -->
+<h2>Serving: one chat turn, top to bottom</h2>
+<p class="note">Each layer only calls the one below it. The MCP server is the only process that opens Qdrant and loads the
+retrieval models, so the app and Claude Code can use the catalog at the same time.</p>
+
+<div class="layer" style="--c: var(--client)">
+  <div class="tag">Clients</div>
+  <div class="row">
+    <div class="box">
+      <h3>Streamlit app <small>app.py</small></h3>
+      <ul>
+        <li>Chat box with text, microphone and photo upload</li>
+        <li>Live tool steps, then the answer streamed token by token</li>
+        <li>Numbered product cards (image, price, link)</li>
+        <li><b>You might also like</b> row (not numbered, never shown to the LLM)</li>
+        <li>Sidebar: Agent or Fixed chain, search mode, rerank, read answers aloud</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Voice <small>src/speech.py, inside the app</small></h3>
+      <div class="flow"><b>16 kHz WAV</b><i>→</i><b>Whisper small.en</b><i>→</i><b>question text</b></div>
+      <div class="flow"><b>answer</b><i>→</i><b>spoken summary ≤ 40 words</b><i>→</i><b>prices spelled out</b><i>→</i><b>Piper TTS</b></div>
+      <p style="margin-top:6px">Both run locally. gTTS is an online fallback for speech output.</p>
+    </div>
+    <div class="box">
+      <h3>Other MCP clients</h3>
+      <ul>
+        <li><b>Claude Code</b> connects through <code>.mcp.json</code> and uses the same tools as the agent</li>
+        <li><code>test_mcp_client.py</code>: smoke test and a check that results match in-process search</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="link"><span class="arrow">↓</span> Python calls in the app process</div>
+
+<div class="layer" style="--c: var(--llm)">
+  <div class="tag">Orchestration: LangChain and LangGraph, Mistral API</div>
+  <div class="row">
+    <div class="box">
+      <h3>ShoppingAgent <small>src/agent.py, default</small></h3>
+      <div class="flow"><b>START</b><i>→</i><b>agent</b><i>⇄</i><b>tools</b><i>→</i><b>END</b></div>
+      <ul>
+        <li><b>Mistral Small 3</b> with 5 tools bound: <code>search_products</code>, <code>search_by_image</code>,
+            <code>get_product</code>, <code>compare_products</code>, <code>similar_products</code></li>
+        <li>Each turn it answers directly, asks one clarifying question, or calls tools, choosing filters itself</li>
+        <li>At most 4 tool calls per turn</li>
+        <li><code>MemorySaver</code> keeps each conversation by <code>thread_id</code>: messages, the last product list
+            (for "the second one") and the uploaded photo</li>
+        <li><code>stream()</code> emits <code>tool_start</code>, <code>tool_end</code>, <code>token</code> and <code>done</code> events</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Fixed RAG chain <small>src/rag.py, for comparison</small></h3>
+      <div class="flow"><b>filter_extractor</b><i>→</i><b>qdrant_retriever</b><i>→</i><b>generate</b></div>
+      <ul>
+        <li>Mistral structured output pulls category and price limits out of the question. Filters set in the sidebar take precedence.</li>
+        <li>If a filtered search finds nothing, it searches again without the filters</li>
+        <li>Zero-shot or few-shot prompt</li>
+        <li>For a photo, the context notes whether [1] is very likely the exact product or the results are only look-alikes</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>MCP client <small>src/mcp_client.py</small></h3>
+      <ul>
+        <li><code>MCPCatalog</code> has the same methods as <code>CatalogTools</code>, so the agent can't tell where the catalog runs</li>
+        <li><code>MCPRetriever</code> stands in for <code>Retriever</code> in the chain</li>
+        <li>Synchronous wrapper: a background event loop keeps one session open and reconnects once if it drops</li>
+        <li>Photos are sent as base64 JPEG, at most 768 px</li>
+        <li><code>ensure_server</code> starts the server if <code>/health</code> doesn't answer</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="link"><span class="arrow">↓</span> MCP over streamable HTTP · <code>http://127.0.0.1:8000/mcp</code></div>
+
+<div class="layer" style="--c: var(--serve)">
+  <div class="tag">MCP server: mcp_server.py, official SDK FastMCP</div>
+  <div class="row">
+    <div class="box">
+      <h3>9 tools <small>read-only</small></h3>
+      <ul>
+        <li><code>search_products</code>, <code>search_by_image</code>, <code>list_categories</code></li>
+        <li><code>get_product</code>, <code>compare_products</code>, <code>similar_products</code></li>
+        <li><code>recommend_products</code> ("You might also like")</li>
+        <li><code>retrieve</code>, <code>retrieve_by_image</code> (raw hits for the RAG chain)</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Resources and operations</h3>
+      <ul>
+        <li><code>product://{uid}</code> (full stored product, used for the cards) and <code>catalog://categories</code></li>
+        <li><code>GET /health</code>, which answers only once the models are loaded</li>
+        <li>A lock so searches run one at a time, off the event loop</li>
+        <li>One log line per call in <code>logs/mcp_server.log</code>: tool, arguments, result count, milliseconds</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>CatalogTools <small>src/tools.py</small></h3>
+      <ul>
+        <li>Plain Python methods that return JSON-ready dicts, shared by the agent and the server</li>
+        <li>Unknown prices are returned as <code>null</code>, never as the estimated value</li>
+        <li>Image search returns an <code>exact_match</code> flag</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="link"><span class="arrow">↓</span> in-process</div>
+
+<div class="layer" style="--c: var(--retr)">
+  <div class="tag">Retrieval: Retriever in src/vectordb.py, the one search entry point</div>
+  <div class="row">
+    <div class="box">
+      <h3>Text questions <small>default: hybrid + rerank</small></h3>
+      <div class="flow"><b>MiniLM dense</b><i>+</i><b>BM25 sparse</b><i>→</i><b>RRF (30 each)</b><i>→</i><b>cross-encoder</b><i>→</i><b>top 5</b></div>
+      <p style="margin-top:6px">Other modes for comparison: <code>dense</code>, <code>bm25</code>, <code>clip</code> (text→image), <code>clip_text</code>.
+         Filters: <code>category</code>, <code>min_price</code>, <code>max_price</code>.</p>
+    </div>
+    <div class="box">
+      <h3>Photos</h3>
+      <div class="flow"><b>CLIP image vector</b><i>+ 0.3 ×</i><b>CLIP text hint</b><i>→</i><b>image vectors</b></div>
+      <p style="margin-top:6px"><code>is_exact_match</code>: the top score is ≥ 0.85 and leads the runner-up by ≥ 0.03.
+         Otherwise the answer says it couldn't find that exact product and presents similar ones.</p>
+    </div>
+    <div class="box">
+      <h3>Recommendations <small>recommend()</small></h3>
+      <div class="flow"><b>first 3 shown</b><i>→</i><b>neighbours of each (MiniLM)</b><i>→</i><b>interleave</b><i>→</i><b>drop shown and variants</b></div>
+      <p style="margin-top:6px">Keeps the turn's price and category limits. MiniLM text vectors beat CLIP image vectors
+         on staying in the product's category (37% vs 17%).</p>
+    </div>
+  </div>
+</div>
+
+<div class="link"><span class="arrow">↓</span></div>
+
+<div class="layer" style="--c: var(--store)">
+  <div class="tag">Storage and models: loaded once, by the MCP server</div>
+  <div class="row">
+    <div class="box">
+      <h3>Qdrant, embedded mode <small>data/qdrant</small></h3>
+      <p>One point per product, 9,975 in all, each with 4 named vectors (all cosine, L2-normalized):</p>
+      <ul>
+        <li><code>text</code> 512-d and <code>image</code> 512-d (CLIP ViT-B/32)</li>
+        <li><code>text_dense</code> 384-d (all-MiniLM-L6-v2)</li>
+        <li><code>bm25</code> sparse (fastembed, IDF applied by Qdrant)</li>
+      </ul>
+      <p>The payload holds name, categories, price (with an imputed flag), <code>product_text</code>, image paths and URLs, and the product link.</p>
+    </div>
+    <div class="box">
+      <h3>Models</h3>
+      <ul>
+        <li><b>Retrieval</b> (local, in the server): CLIP, MiniLM, BM25 and the <code>ms-marco-MiniLM-L-6-v2</code> cross-encoder</li>
+        <li><b>Voice</b> (local, in the app): Whisper <code>small.en</code> and Piper <code>en_US-lessac-medium</code></li>
+        <li><b>Mistral API:</b> <code>mistral-small-latest</code> answers and summarizes; <code>mistral-large-latest</code> only judges</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Constraint: one process opens Qdrant</h3>
+      <p>Embedded Qdrant locks its folder, so the MCP server serves the app and Claude Code. The notebook opens Qdrant
+         directly, so stop the server before running it. <code>Config.qdrant_url</code> switches to a Qdrant server,
+         which removes this limit.</p>
+    </div>
+  </div>
+</div>
+
+<!-- ===================================================================== offline -->
+<h2>Offline indexing: notebook Sections 1–3</h2>
+<p class="note">Each expensive stage is cached on disk under <code>cfg.cache_key</code>, a hash of the data version, the sample
+settings and the model names. Bump <code>DATA_VERSION</code> when cleaning changes, or <code>INDEX_VERSION</code> when the
+Qdrant schema changes.</p>
+<div class="layer" style="--c: var(--offline)">
+  <div class="tag">src/data.py → src/embeddings.py → src/vectordb.py</div>
+  <div class="pipeline">
+    <div class="box"><h3>Kaggle CSV</h3><p>Amazon Product Dataset 2020, all rows</p></div>
+    <div class="sep">→</div>
+    <div class="box"><h3>Clean</h3><p>Prices parsed (a range becomes its midpoint); missing prices filled with the category mean and flagged; category path split; boilerplate removed</p></div>
+    <div class="sep">→</div>
+    <div class="box"><h3>Texts and images</h3><p><code>product_text</code> (LLM context), <code>embedding_text</code> (MiniLM), <code>clip_text</code> (≤ 77 tokens); first image downloaded and checked</p></div>
+    <div class="sep">→</div>
+    <div class="box"><h3>Encode</h3><p>CLIP for text and images, MiniLM, BM25; transformers 5 outputs unwrapped to tensors</p></div>
+    <div class="sep">→</div>
+    <div class="box"><h3>Qdrant upsert</h3><p>Named vectors plus payload; skipped if the collection is already full</p></div>
+  </div>
+</div>
+
+<!-- ===================================================================== eval -->
+<h2>Evaluation and tracing: src/evaluate.py, notebook Sections 4 and 6–10</h2>
+<div class="two">
+  <table>
+    <tr><th>What</th><th>How</th><th>Latest result</th></tr>
+    <tr><td>Text retrieval</td><td>R@1/5/10, MRR, nDCG on 200 shopper queries written by an LLM</td><td class="num">hybrid + rerank R@1 0.855</td></tr>
+    <tr><td>Image retrieval</td><td>Query with each product's <em>second</em> photo</td><td class="num">R@1 0.399, R@10 0.563</td></tr>
+    <tr><td>Filter extraction</td><td>Exact match on 36 labeled questions</td><td class="num">33–35 / 36</td></tr>
+    <tr><td>Agent routing</td><td>32 labeled turns, including multi-turn follow-ups</td><td class="num">30–32 / 32</td></tr>
+    <tr><td>Answers</td><td>Original judge (1–5), strict judge (claim by claim, with a checklist) and a price check; planted-error test</td><td class="num">all claims supported:<br>chain 0.89, agent 0.56</td></tr>
+    <tr><td>Voice</td><td>Round-trip word error rate (Piper → Whisper); spoken summary length</td><td class="num">WER 2.6%, 6.7 s</td></tr>
+    <tr><td>Recommendations</td><td>Category agreement with the product (there are no labels)</td><td class="num">37% same category</td></tr>
+  </table>
+  <div class="layer" style="--c: var(--eval)">
+    <div class="tag">LangSmith tracing</div>
+    <p style="margin:0 0 6px; font-size:13.5px">Every step has a <code>run_name</code>, so a whole turn can be followed in one trace:</p>
+    <div class="flow">
+      <b>shopping_agent</b><b>tool:{name}</b><b>filter_extractor</b><b>qdrant_retriever</b><b>mixtral_generate</b>
+      <b>multimodal_rag_{mode}</b><b>speech_to_text</b><b>spoken_summary</b><b>text_to_speech</b>
+      <b>llm_judge</b><b>llm_judge_strict</b><b>plant_error</b><b>shopper_query_generator</b>
+    </div>
+    <p style="margin:10px 0 0; font-size:13.5px">The judge is a different, larger model than the answerer (Mistral Large vs Small).</p>
+  </div>
+</div>
+
+<!-- ===================================================================== code map -->
+<h2>Code map</h2>
+<p class="note">Each module imports only modules to its left. The notebook imports <code>src/</code> and runs one cell per section.
+<code>app.py</code> holds only UI code.</p>
+<table>
+  <tr><th>Module</th><th>Section</th><th>Responsibility</th></tr>
+  <tr><td><code>config.py</code></td><td>0</td><td><code>Config</code> (every setting), cache key</td></tr>
+  <tr><td><code>data.py</code></td><td>1</td><td>Download, cleaning, product texts, images, data exploration</td></tr>
+  <tr><td><code>embeddings.py</code></td><td>2</td><td>CLIP, MiniLM, BM25 and the reranker; embedding cache</td></tr>
+  <tr><td><code>vectordb.py</code></td><td>3, 10</td><td>Collection, filters, search modes, RRF, rerank, <code>Retriever</code>, <code>is_exact_match</code>, <code>recommend</code></td></tr>
+  <tr><td><code>rag.py</code></td><td>5</td><td>Filter extractor, prompts, RAG chain</td></tr>
+  <tr><td><code>tools.py</code></td><td>8</td><td><code>CatalogTools</code>, shared by the agent and the MCP server</td></tr>
+  <tr><td><code>mcp_client.py</code></td><td>(app)</td><td><code>MCPCatalog</code>, <code>MCPRetriever</code>, <code>ensure_server</code></td></tr>
+  <tr><td><code>agent.py</code></td><td>8</td><td>LangGraph <code>ShoppingAgent</code>: chat, streaming, memory</td></tr>
+  <tr><td><code>speech.py</code></td><td>9</td><td>Whisper, spoken summary, Piper / gTTS, <code>Voice</code></td></tr>
+  <tr><td><code>evaluate.py</code></td><td>4, 6–10</td><td>Retrieval metrics, test sets, both judges, routing, voice, recommendations</td></tr>
+  <tr><td><code>mcp_server.py</code>, <code>app.py</code></td><td>outside <code>src/</code></td><td>The MCP server and the Streamlit UI</td></tr>
+</table>
+
+<footer>Generated from the repository state at commit 6d92dbd (December 2026). Results vary between runs because the LLM runs at temperature 0.2.</footer>
+</main>
+</body>
+</html>
