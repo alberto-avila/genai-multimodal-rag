@@ -82,7 +82,7 @@ Needed before the app and the MCP server.
 - [x] Compare baseline vs zero-shot vs few-shot vs chain-of-thought (`build_prompt(mode)`, `PROMPT_MODES`; `prompt_comparison` in Section 7). Results in "Current state". The app's chain defaults to few-shot and offers "Think first" (CoT, the thinking is stripped while streaming).
 - [ ] Remaining unsupported claims are mostly comparative ones in verdicts ("[1] has a larger deck than [5]") and copied text applied to the wrong product. Try asking verdicts to cite the attribute values they compare.
 - [ ] Run each mode 2–3 times (or at temperature 0) before reporting: the gaps between the new modes are 1–3 answers out of 36.
-- [ ] The prompts were tuned on the test set: a held-out set (item 7) is needed for unbiased numbers.
+- [ ] The prompts were tuned on the test set: report the held-out numbers (`HELDOUT_SET`, item 7) once they've run.
 
 ### 7. Agentic routing (must-have)
 Replace the fixed retrieve-then-generate chain with an agent that decides what to do on each turn.
@@ -105,7 +105,7 @@ Replace the fixed retrieve-then-generate chain with an agent that decides what t
 - [x] Evaluate: routing accuracy on 32 labeled turns (`ROUTING_SET`, incl. multi-turn follow-ups with expected uids), and agent vs fixed chain on the judge scores from item 5.
 - [ ] Routing varies between runs (30–32/32): run it 3–5 times and report the mean and range, or set temperature 0 for the agent.
 - [ ] The agent misses `category` when the shopper names a department ("Office products…", "Baby products…"): add a worked example to the prompt or a dedicated department-detection step.
-- [ ] Write a held-out routing/judge set (questions not used while writing the prompt) to get unbiased numbers for the report.
+- [x] Write a held-out routing/judge set: `HELDOUT_SET` (23 questions, same types as `TEST_SET`, written after the prompt work; two not-in-catalog traps where only a toy version exists) and `HELDOUT_ROUTING` (20 turns, incl. 5 department questions and two multi-turn follow-ups). Notebook cell at the end of Section 8. Not run yet: report these numbers.
 - [x] Stream the agent's answer (`ShoppingAgent.stream`, LangGraph `stream_mode=["messages", "updates"]`).
 - [x] The Streamlit app (item 4) runs the agent, not the fixed chain.
 - [x] Follow-up numbering bug, found while building the app: the LLM re-sorted search results in its answer (e.g. by price), so "compare the first two" referred to different products than the ones the shopper saw. A prompt rule now keeps the tool's order. Routing is unchanged at 31/32.

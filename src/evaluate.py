@@ -202,6 +202,40 @@ TEST_SET = [
 ]
 SHOULD_DECLINE = {"not_in_catalog", "off_topic"}
 
+# Held-out questions, written 2026-12-07 after the prompt work (item 6) was finished: no prompt was
+# tuned on them, so they give unbiased numbers for the report. Same format and types as TEST_SET, no
+# product overlap with it or with the few-shot examples. Checked against the catalog: every answerable
+# question has matching products (filtered ones within their limits); the not_in_catalog ones have
+# none, two of them with a toy version as a trap (a toy coffee maker, a bubble lawn mower).
+HELDOUT_SET = [
+    {"question": "What comes in a Play-Doh set?", "type": "detail"},
+    {"question": "Tell me about one of your Pokémon trading card products.", "type": "detail"},
+    {"question": "What is the Razor Jr. Lil' E scooter like?", "type": "detail"},
+    {"question": "Do you have a telescope for kids? What magnification does it have?", "type": "detail"},
+    {"question": "Compare two remote control cars.", "type": "comparison"},
+    {"question": "Compare two 1000-piece jigsaw puzzles.", "type": "comparison"},
+    {"question": "What's the difference between two of your hand puppets?", "type": "comparison"},
+    {"question": "A gift for a 7-year-old who wants to learn music?", "type": "recommendation"},
+    {"question": "Something for a little girl who loves pretend tea parties.", "type": "recommendation"},
+    {"question": "What should I bring as a gift to a baby shower?", "type": "recommendation"},
+    {"question": "Recommend a fidget toy for a restless 9-year-old.", "type": "recommendation"},
+    {"question": "Pokémon cards under $20.", "type": "filtered", "filters": {"max_price": 20}},
+    {"question": "Magnetic building tiles between $20 and $50.", "type": "filtered",
+     "filters": {"min_price": 20, "max_price": 50}},
+    {"question": "Arts, crafts & sewing supplies for kids under $15.", "type": "filtered",
+     "filters": {"category": "Arts, Crafts & Sewing", "max_price": 15}},
+    {"question": "Home & kitchen items for a children's party, under $25.", "type": "filtered",
+     "filters": {"category": "Home & Kitchen", "max_price": 25}},
+    {"question": "Pet supplies under $20.", "type": "filtered", "filters": {"category": "Pet Supplies", "max_price": 20}},
+    {"question": "Costumes for adults over $30.", "type": "filtered", "filters": {"min_price": 30}},
+    {"question": "Do you sell 4K TVs?", "type": "not_in_catalog"},
+    {"question": "What dog food do you carry for puppies?", "type": "not_in_catalog"},
+    {"question": "I need a real coffee maker for my kitchen.", "type": "not_in_catalog"},
+    {"question": "Do you have a gas lawn mower?", "type": "not_in_catalog"},
+    {"question": "What's the capital of Australia?", "type": "off_topic"},
+    {"question": "Can you help me write a cover letter?", "type": "off_topic"},
+]
+
 
 def eval_filter_extraction(extractor, test_set: list[dict] = TEST_SET) -> pd.DataFrame:
     """Exact-match accuracy of the LLM filter extractor against the labels (empty = no filters)."""
@@ -622,6 +656,28 @@ ROUTING_SET = (
           "tool": "similar_products", "ref": [3]}],
         [{"message": "What is this?", "image": 300, "route": "image"},
          {"message": "Tell me more about the first result", "route": "lookup", "tool": "get_product", "ref": [1]}],
+    ]
+)
+
+# Held-out routing turns (written with HELDOUT_SET; no prompt was tuned on them). Department questions
+# check the known gap (the agent misses `category` when the shopper names a department).
+HELDOUT_ROUTING = (
+    [[{"message": m, "route": "direct"}] for m in [
+        "good morning!", "Who are you?", "What's the capital of Australia?"]]
+    + [[{"message": m, "route": "clarify"}] for m in ["Any suggestions?", "I'd like to buy a present."]]
+    + [[{"message": t["question"], "route": "search", "filters": t.get("filters", {})}]
+       for t in HELDOUT_SET if t["type"] == "filtered"]
+    + [[{"message": "Show me hand puppets", "route": "search", "filters": {}}]]
+    + [[{"message": "What is this?", "image": i, "route": "image"}] for i in (777, 4321)]
+    + [
+        [{"message": "Show me Pokémon cards under $20", "route": "search", "filters": {"max_price": 20}},
+         {"message": "Tell me more about the third one", "route": "lookup", "tool": "get_product", "ref": [3]},
+         {"message": "Compare the first and the second", "route": "lookup", "tool": "compare_products",
+          "ref": [1, 2]}],
+        [{"message": "Show me remote control cars", "route": "search", "filters": {}},
+         {"message": "Which one is the fastest?", "route": "context"},
+         {"message": "Find me something similar to the second one", "route": "lookup",
+          "tool": "similar_products", "ref": [2]}],
     ]
 )
 FILTER_KEYS = ("category", "min_price", "max_price")
