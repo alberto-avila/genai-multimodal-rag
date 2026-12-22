@@ -17,7 +17,10 @@ streamlit run app.py        # chat UI; needs the Qdrant index from notebook Sect
 python test_mcp_client.py   # MCP smoke test + parity check (in-process vs MCP); stop the server first
 pytest                      # unit tests in tests/ (no models, data, Qdrant or API keys)
 ruff check .                # lint (settings in pyproject.toml; the notebook is excluded)
+docker build -t shopping-assistant .   # app + MCP server in one image; run command at the top of Dockerfile
 ```
+
+Dependencies: `requirements.txt` pins the direct ones; `requirements.lock` pins everything for Linux + CPU, and CI and the Dockerfile install it. After changing `requirements.txt`, regenerate the lock with the `uv` command in its header. `.dockerignore` is an allowlist: a new file the app needs at run time must be added there and in the Dockerfile.
 
 Embedded Qdrant allows one process at a time. The MCP server is that process for the app and Claude Code (`.mcp.json`); the notebook opens Qdrant itself, so stop the server (and the app) before running the notebook, and vice versa.
 

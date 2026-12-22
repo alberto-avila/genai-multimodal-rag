@@ -91,6 +91,17 @@ python test_mcp_client.py     # smoke test + parity check (stop the server first
 
 Claude Code connects automatically through `.mcp.json` while the server is running, so you can ask Claude to shop the catalog with the same tools as the app's agent.
 
+### Docker
+
+One image runs the chat app and the MCP server on CPU, with every package pinned in `requirements.lock`. Build the index first (notebook Sections 1–3), and stop the local app, MCP server and notebook, because only one process can open the index. Then, from PowerShell or bash:
+
+```bash
+docker build -t shopping-assistant .
+docker run --rm -p 127.0.0.1:8501:8501 -v "${PWD}/.env:/app/.env:ro" -v "${PWD}/data:/app/data" -v assistant-models:/models shopping-assistant
+```
+
+Open http://localhost:8501. The first visit downloads the models into the `assistant-models` volume, which later runs reuse. API keys and data are mounted at run time and are never part of the image.
+
 ## Code structure
 
 | Notebook section | Module | Contents |
