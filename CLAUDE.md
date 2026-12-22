@@ -15,11 +15,13 @@ jupyter nbconvert --to notebook --execute multimodal_rag.ipynb   # headless full
 python mcp_server.py        # catalog MCP server (http://127.0.0.1:8000/mcp); the app starts it if needed
 streamlit run app.py        # chat UI; needs the Qdrant index from notebook Sections 1–3
 python test_mcp_client.py   # MCP smoke test + parity check (in-process vs MCP); stop the server first
+pytest                      # unit tests in tests/ (no models, data, Qdrant or API keys)
+ruff check .                # lint (settings in pyproject.toml; the notebook is excluded)
 ```
 
 Embedded Qdrant allows one process at a time. The MCP server is that process for the app and Claude Code (`.mcp.json`); the notebook opens Qdrant itself, so stop the server (and the app) before running the notebook, and vice versa.
 
-There are no tests or linters. The code lives in `src/`; `multimodal_rag.ipynb` imports it and runs each section (with `%autoreload 2`). Run from the project root: data paths are relative to it.
+CI (`.github/workflows/ci.yml`) runs `ruff` and `pytest` on every pull request, on Ubuntu with CPU-only torch. Unit tests cover only pure helpers; anything that needs models, the index or the Mistral API stays in the notebook. A known bug is kept as a strict `xfail` (`clean_text` spacing); remove the mark when it's fixed. The code lives in `src/`; `multimodal_rag.ipynb` imports it and runs each section (with `%autoreload 2`). Run from the project root: data paths are relative to it.
 
 ## Architecture
 

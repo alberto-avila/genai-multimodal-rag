@@ -1,0 +1,56 @@
+# Continuous integration: lint + unit tests on every pull request.
+#
+# GitHub runs every .yml file in .github/workflows/. Each file is a *workflow*, made of *jobs*
+# (each job gets a fresh virtual machine), made of *steps* (shell commands or reusable *actions*).
+# Results show up on the pull request as checks, and in the repo's "Actions" tab.
+
+name: CI
+
+on:
+  pull_request:          # default types: opened, synchronize (new commits pushed), reopened
+  workflow_dispatch:     # adds a "Run workflow" button in the Actions tab, for manual runs
+
+# A new push to the same PR cancels the run that is still going for the old commits.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# The jobs only read the code. The default token can do more, so ask for the minimum.
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5            # clone the PR's code into the VM
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install ruff
+      # Settings live in pyproject.toml. --output-format=github turns errors into
+      # annotations on the PR's "Files changed" tab, next to the offending line.
+      - run: ruff check --output-format=github .
+
+  test:
+    name: Unit tests (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip                          # reuse downloaded wheels between runs...
+          cache-dependency-path: requirements.txt   # ...until requirements.txt changes
+      - name: Install dependencies
+        # The tests import src/, which imports torch. The default Linux torch wheel bundles CUDA
+        # (several GB); the CPU-only build is ~200 MB and is all the tests need. Installing it
+        # first means requirements.txt finds torch already satisfied.
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt pytest
+      # The tests need no API keys, models, data or Qdrant index (see tests/).
+      - run: pytest
