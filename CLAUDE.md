@@ -21,7 +21,7 @@ ruff check .                # lint (settings in pyproject.toml; the notebook is 
 
 Embedded Qdrant allows one process at a time. The MCP server is that process for the app and Claude Code (`.mcp.json`); the notebook opens Qdrant itself, so stop the server (and the app) before running the notebook, and vice versa.
 
-CI (`.github/workflows/ci.yml`) runs `ruff` and `pytest` on every pull request, on Ubuntu with CPU-only torch. Unit tests cover only pure helpers; anything that needs models, the index or the Mistral API stays in the notebook. A known bug is kept as a strict `xfail` (`clean_text` spacing); remove the mark when it's fixed. The code lives in `src/`; `multimodal_rag.ipynb` imports it and runs each section (with `%autoreload 2`). Run from the project root: data paths are relative to it.
+CI (`.github/workflows/ci.yml`) runs `ruff` and `pytest` on every pull request, on Ubuntu with CPU-only torch. Unit tests cover only pure helpers; anything that needs models, the index or the Mistral API stays in the notebook. Record a known bug you aren't fixing yet as a strict `xfail`, so CI flags it once it's fixed. The code lives in `src/`; `multimodal_rag.ipynb` imports it and runs each section (with `%autoreload 2`). Run from the project root: data paths are relative to it.
 
 ## Architecture
 

@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 # Bump when the cleaning / text-building logic changes: it is part of the cache key,
 # so every cached artifact (parquet, embeddings, Qdrant collection) is rebuilt.
-DATA_VERSION = "v2"
+DATA_VERSION = "v3"   # v3: clean_text no longer leaves "word . Next" between bullets
 # Bump when the Qdrant schema changes (named vectors, sparse vectors): rebuilds only the collection.
 INDEX_VERSION = "v3"
 
