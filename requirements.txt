@@ -1,23 +1,26 @@
-pandas
-numpy
-matplotlib
-pyarrow
-tqdm
-requests
-pillow
-python-dotenv
-torch
-transformers
-sentence-transformers
-fastembed
-qdrant-client>=1.10
-langchain
-langchain-core
-langchain-mistralai
-langgraph
-langsmith
-mcp>=1.27,<2       # FastMCP server + client (2.0 renames FastMCP to MCPServer)
-streamlit>=1.66   # app.py uses step/compact expanders and chat_input file/audio input
-piper-tts         # local text-to-speech (voice downloaded to data/voices on first use)
-gTTS              # online text-to-speech fallback (Config.tts_engine = "gtts")
-kagglehub
+# Direct dependencies, pinned to the versions the full app and notebook were run on (Python 3.13).
+# requirements.lock adds every indirect package, for Linux + CPU: CI and the Dockerfile install that.
+# After changing a version here, regenerate the lock (command at the top of requirements.lock).
+pandas==2.3.3
+numpy==2.3.5
+matplotlib==3.10.6
+pyarrow==21.0.0
+tqdm==4.67.3
+requests==2.32.5
+pillow==12.2.0
+python-dotenv==1.2.2
+torch==2.11.0              # also matches GPU builds such as 2.11.0+cu128
+transformers==5.5.4
+sentence-transformers==5.4.1
+fastembed==0.8.0
+qdrant-client==1.17.1
+langchain==1.2.17
+langchain-core==1.8.4
+langchain-mistralai==1.2.0
+langgraph==1.1.10
+langsmith==0.14.11
+mcp==1.27.1                # FastMCP server + client (2.0 renames FastMCP to MCPServer)
+streamlit==1.66.1          # app.py uses step/compact expanders and chat_input file/audio input
+piper-tts==1.9.0           # local text-to-speech (voice downloaded to data/voices on first use)
+gTTS==2.5.4                # online text-to-speech fallback (Config.tts_engine = "gtts")
+kagglehub==1.0.2

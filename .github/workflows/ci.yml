@@ -46,13 +46,11 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip                          # reuse downloaded wheels between runs...
-          cache-dependency-path: requirements.txt   # ...until requirements.txt changes
+          cache-dependency-path: requirements.lock  # ...until the lock changes
       - name: Install dependencies
-        # The tests import src/, which imports torch. The default Linux torch wheel bundles CUDA
-        # (several GB); the CPU-only build is ~200 MB and is all the tests need. Installing it
-        # first means requirements.txt finds torch already satisfied.
-        run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements.txt pytest
+        # requirements.lock pins every package, so CI tests the same versions the Docker image ships.
+        # It uses CPU-only torch (~200 MB, from PyTorch's own index) instead of the default Linux
+        # build, which bundles CUDA (several GB).
+        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock pytest==8.4.2
       # The tests need no API keys, models, data or Qdrant index (see tests/).
       - run: pytest

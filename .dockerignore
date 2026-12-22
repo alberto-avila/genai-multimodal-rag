@@ -1,0 +1,8 @@
+# Allowlist: ignore everything, then add back what the image needs. New files (secrets, data,
+# notebooks, PDFs) stay out of the build unless they're listed here.
+*
+!requirements.lock
+!app.py
+!mcp_server.py
+!src/
+**/__pycache__/
