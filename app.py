@@ -135,7 +135,7 @@ def render_cards(products: list[dict], scores: list[float] | None = None, number
         cols = st.columns(5)
         for i, (col, p) in enumerate(zip(cols, row), start + 1):
             with col, st.container(border=True, height="stretch"):
-                img = p.get("image_path")
+                img = (p.get("image_path") or "").replace("\\", "/")   # an index built on Windows, read on Linux
                 src = img if img and Path(img).exists() else p.get("image_url")
                 if src:
                     st.image(src, width="stretch", alt=p["Product Name"][:80])

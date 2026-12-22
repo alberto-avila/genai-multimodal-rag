@@ -53,9 +53,16 @@ def server_healthy(cfg: Config, timeout: float = 2) -> bool:
 def ensure_server(cfg: Config, wait: float = 240) -> subprocess.Popen | None:
     """Start mcp_server.py in the background unless it is already running; wait until /health answers.
     Returns the process it started (None if one was already up). The server outlives the caller,
-    so Streamlit reruns and restarts reuse it."""
+    so Streamlit reruns and restarts reuse it. A server on another host (Docker Compose) is only waited for."""
     if server_healthy(cfg):
         return None
+    if cfg.mcp_host not in ("127.0.0.1", "localhost"):
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if server_healthy(cfg):
+                return None
+            time.sleep(1)
+        raise TimeoutError(f"No MCP server answered at {cfg.mcp_host}:{cfg.mcp_port} within {wait:.0f} s")
     log_dir = ROOT / "logs"
     log_dir.mkdir(exist_ok=True)
     out = open(log_dir / "mcp_server.out", "w", encoding="utf-8")

@@ -15,6 +15,9 @@ from .embeddings import embed_dense, embed_images, embed_sparse, embed_sparse_qu
 
 PAYLOAD_COLS = ["Uniq Id", "Product Name", "main_category", "category_path", "price", "price_imputed",
                 "product_text", "image_url", "image_urls", "image_path", "Product Url"]
+# Payload selector for reading short fields. Asking for "Uniq Id" by name fails on a Qdrant server (a key with
+# a space must be quoted there, and embedded Qdrant doesn't understand the quotes), so leave out the long ones.
+SHORT_FIELDS = models.PayloadSelectorExclude(exclude=["product_text", "image_urls", "image_url", "image_path"])
 SPARSE = "bm25"
 TEXT_MODES = ("clip", "clip_text", "dense", "bm25", "hybrid")
 
@@ -22,7 +25,7 @@ TEXT_MODES = ("clip", "clip_text", "dense", "bm25", "hybrid")
 # ----------------------------------------------------------------------------- collection
 def get_qdrant_client(path: Path, url: str | None = None) -> QdrantClient:
     """Embedded Qdrant at `path` (one process at a time), or a Qdrant server at `url` (shareable)."""
-    return QdrantClient(url=url) if url else QdrantClient(path=str(path))
+    return QdrantClient(url=url, timeout=60) if url else QdrantClient(path=str(path))
 
 
 def init_collection(client: QdrantClient, name: str, dims: dict[str, int], recreate: bool = False) -> None:
@@ -165,7 +168,7 @@ def recommend(client, name, ids: list[int], k: int = 5, flt: models.Filter | Non
                                       query=models.FusionQuery(fusion=models.Fusion.RRF), limit=candidates,
                                       query_filter=exclude, with_payload=True)
         lists.append(res.points)
-    titles = [p.payload["Product Name"] for p in client.retrieve(name, seeds, with_payload=["Product Name"])]
+    titles = [p.payload["Product Name"] for p in client.retrieve(name, seeds, with_payload=SHORT_FIELDS)]
     out, seen = [], set()
     for rank in range(candidates):
         for pts in lists:

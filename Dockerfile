@@ -1,4 +1,5 @@
 # The shopping assistant in one container: Streamlit, which starts the MCP server itself.
+# compose.yaml runs the same image as separate services, with Qdrant as a server.
 #
 #   docker build -t shopping-assistant .
 #   docker run --rm -p 127.0.0.1:8501:8501 -v "${PWD}/.env:/app/.env:ro" -v "${PWD}/data:/app/data" -v assistant-models:/models shopping-assistant
@@ -25,6 +26,7 @@ RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/wh
 
 COPY app.py mcp_server.py ./
 COPY src/ src/
+COPY scripts/ scripts/
 
 # Don't run as root. The app writes to logs/, data/ and /models.
 RUN useradd --create-home --uid 1000 app \

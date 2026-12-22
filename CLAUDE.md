@@ -18,9 +18,13 @@ python test_mcp_client.py   # MCP smoke test + parity check (in-process vs MCP);
 pytest                      # unit tests in tests/ (no models, data, Qdrant or API keys)
 ruff check .                # lint (settings in pyproject.toml; the notebook is excluded)
 docker build -t shopping-assistant .   # app + MCP server in one image; run command at the top of Dockerfile
+docker compose up --build   # app, MCP server and a Qdrant server as separate services (compose.yaml)
+python -m scripts.build_index   # load the saved embeddings into Qdrant (the server at QDRANT_URL, if set)
 ```
 
 Dependencies: `requirements.txt` pins the direct ones; `requirements.lock` pins everything for Linux + CPU, and CI and the Dockerfile install it. After changing `requirements.txt`, regenerate the lock with the `uv` command in its header. `.dockerignore` is an allowlist: a new file the app needs at run time must be added there and in the Dockerfile.
+
+Addresses come from environment variables (`ENV_FIELDS` in `src/config.py`: `QDRANT_URL`, `MCP_HOST`, `MCP_PORT`, `MCP_ALLOWED_HOSTS`); unset means local and embedded. `ensure_server` only starts a server when `mcp_host` is local. Code must work on embedded Qdrant and on a server, and the server is stricter: never select payload fields whose names contain a space (`SHORT_FIELDS` in `src/vectordb.py`). Keep the Qdrant image version in `compose.yaml` equal to `qdrant-client`.
 
 Embedded Qdrant allows one process at a time. The MCP server is that process for the app and Claude Code (`.mcp.json`); the notebook opens Qdrant itself, so stop the server (and the app) before running the notebook, and vice versa.
 

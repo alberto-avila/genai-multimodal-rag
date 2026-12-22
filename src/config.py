@@ -64,6 +64,7 @@ class Config:
     # MCP server (mcp_server.py, streamable HTTP). The app reaches the catalog through it.
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8000
+    mcp_allowed_hosts: tuple[str, ...] = ()                    # extra Host headers the server accepts, e.g. ("mcp:*",)
 
     @property
     def cache_key(self) -> str:
@@ -84,14 +85,24 @@ class Config:
         return f"http://{self.mcp_host}:{self.mcp_port}/mcp"
 
 
+# Addresses that depend on where the code runs (compose.yaml sets them): environment variable → (field, parser)
+ENV_FIELDS = {
+    "QDRANT_URL": ("qdrant_url", str),
+    "MCP_HOST": ("mcp_host", str),
+    "MCP_PORT": ("mcp_port", int),
+    "MCP_ALLOWED_HOSTS": ("mcp_allowed_hosts", lambda s: tuple(h.strip() for h in s.split(",") if h.strip())),
+}
+
+
 def load_config(**overrides) -> Config:
-    """Load env vars (.env) and return the project config. Keyword args override defaults,
-    e.g. load_config(sample_size=50)."""
+    """Load env vars (.env) and return the project config. Keyword args override ENV_FIELDS, which
+    override the defaults, e.g. load_config(sample_size=50)."""
     load_dotenv()
     for var in ["MISTRAL_API_KEY", "LANGCHAIN_API_KEY"]:
         if not os.getenv(var):
             print(f"⚠️  {var} not set")
-    cfg = Config(**overrides)
+    from_env = {field: parse(os.environ[var]) for var, (field, parse) in ENV_FIELDS.items() if os.getenv(var)}
+    cfg = Config(**(from_env | overrides))
     for p in [cfg.data_dir, cfg.image_dir, cfg.qdrant_path]:
         p.mkdir(parents=True, exist_ok=True)
     return cfg

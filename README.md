@@ -102,6 +102,17 @@ docker run --rm -p 127.0.0.1:8501:8501 -v "${PWD}/.env:/app/.env:ro" -v "${PWD}/
 
 Open http://localhost:8501. The first visit downloads the models into the `assistant-models` volume, which later runs reuse. API keys and data are mounted at run time and are never part of the image.
 
+### Docker Compose
+
+`compose.yaml` runs the same image as separate services: the app, the MCP server and a Qdrant server. A one-time `index` job loads the embeddings saved by notebook Sections 1–2 into Qdrant, in under a minute.
+
+```bash
+docker compose up --build      # then open http://localhost:8501
+docker compose down            # stop; the index and models are kept in volumes
+```
+
+If port 8501 is taken, set `APP_PORT` first (PowerShell: `$env:APP_PORT = 8502`). The Qdrant dashboard is at http://localhost:6333/dashboard. A Qdrant server accepts many clients at once and searches faster than the embedded one: hybrid search without reranking took 30 ms instead of 440 ms (median of 25 queries).
+
 ## Code structure
 
 | Notebook section | Module | Contents |
