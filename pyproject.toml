@@ -11,6 +11,9 @@ line-length = 120
 extend-exclude = ["*.ipynb"]   # notebook cells use IPython magics (%autoreload) that ruff can't parse
 
 [tool.ruff.lint]
-# Defaults (pyflakes F + pycodestyle E4/E7/E9): syntax errors, undefined names, unused imports...
+# Listed explicitly: newer ruff versions enable more rules by default, so relying on the defaults
+# gave different results locally (0.12) and in CI (0.17). pyflakes F + pycodestyle E4/E7/E9:
+# syntax errors, undefined names, unused imports...
+select = ["E4", "E7", "E9", "F"]
 # The compact style of this code base uses `a; b` and named lambdas on purpose.
 ignore = ["E702", "E731"]
