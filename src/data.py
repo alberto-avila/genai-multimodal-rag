@@ -86,7 +86,7 @@ def clean_text(val) -> str:
     text = str(val)
     for b in BOILERPLATE:
         text = text.replace(b, "")
-    text = text.replace("|", ". ")
+    text = re.sub(r"\s*\|\s*", ". ", text)          # bullets are ' | ' separated: no space before the '.'
     text = re.sub(r"([.!?])(\s*\.)+", r"\1", text)   # '. .' / '! .' left behind by bullets
     text = re.sub(r"\s+", " ", text).strip()
     return text.lstrip(". ").strip()

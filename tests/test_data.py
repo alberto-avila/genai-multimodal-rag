@@ -31,12 +31,17 @@ def test_clean_text_removes_boilerplate():
     assert clean_text(None) == ""
 
 
-# Known bug: the raw bullets are separated by " | ", so replacing "|" with ". " leaves "plush . Machine"
-# (79% of cleaned descriptions). Fixing it changes the cleaning, so DATA_VERSION must be bumped and the
-# index rebuilt. strict=True: once fixed, this test "unexpectedly passes" and fails CI until the mark is removed.
-@pytest.mark.xfail(reason="clean_text leaves a space before the period between bullets", strict=True)
-def test_clean_text_joins_bullets_into_sentences():
-    assert clean_text("Soft plush |  Machine washable.") == "Soft plush. Machine washable."
+# Regression test: the raw bullets are separated by " | ", and the first version of clean_text
+# left "plush . Machine" (fixed in DATA_VERSION v3).
+@pytest.mark.parametrize("raw, expected", [
+    ("Soft plush |  Machine washable.", "Soft plush. Machine washable."),
+    ("Soft plush|Machine washable", "Soft plush. Machine washable"),      # no spaces around the bar
+    ("Fun! | Safe.", "Fun! Safe."),                                         # keep the bullet's own punctuation
+    ("Soft plush |  | Machine washable", "Soft plush. Machine washable"),   # empty bullet
+    ("Weighs 1.5 lb | 3 pieces", "Weighs 1.5 lb. 3 pieces"),                # decimals untouched
+])
+def test_clean_text_joins_bullets_into_sentences(raw, expected):
+    assert clean_text(raw) == expected
 
 
 def test_impute_prices_uses_category_mean_and_flags_rows():
