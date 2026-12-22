@@ -5,7 +5,7 @@ only adds its own thin wrapper.
 """
 from qdrant_client import models
 
-from .vectordb import Retriever, build_filter, is_exact_match, list_categories, recommend, search
+from .vectordb import SHORT_FIELDS, Retriever, build_filter, is_exact_match, list_categories, recommend, search
 
 SNIPPET_CHARS = 220
 
@@ -61,7 +61,7 @@ class CatalogTools:
             self._ids, offset = {}, None
             while True:
                 pts, offset = self.r.client.scroll(self.r.collection, limit=2048, offset=offset,
-                                                   with_payload=["Uniq Id"])
+                                                   with_payload=SHORT_FIELDS)
                 self._ids.update({p.payload["Uniq Id"]: p.id for p in pts})
                 if offset is None:
                     break

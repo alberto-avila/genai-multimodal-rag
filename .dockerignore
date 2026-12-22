@@ -5,4 +5,5 @@
 !app.py
 !mcp_server.py
 !src/
+!scripts/
 **/__pycache__/

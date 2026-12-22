@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 import anyio                                                         # noqa: E402
 from mcp.server.fastmcp import FastMCP                               # noqa: E402
+from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 from mcp.types import ToolAnnotations                                # noqa: E402
 from PIL import Image                                                # noqa: E402
 from starlette.requests import Request                               # noqa: E402
@@ -54,6 +55,11 @@ mcp = FastMCP(
                   "get_product, compare_products and similar_products. A price of null means unknown. "
                   "Answer only from tool results."),
     host=cfg.mcp_host, port=cfg.mcp_port,
+    # DNS rebinding protection. The SDK turns it on by itself only for a localhost bind, not for 0.0.0.0 in Docker.
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *cfg.mcp_allowed_hosts],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]),
 )
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 _backend: dict[str, Any] = {}

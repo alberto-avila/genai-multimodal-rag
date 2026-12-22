@@ -1,0 +1,72 @@
+# The assistant as separate services, each in its own container:
+#
+#   app (Streamlit) --> mcp (search tools + models) --> qdrant (vector database)
+#                                                         ^ index (loads the products once, then exits)
+#
+#   docker compose up --build      # start everything, then open http://localhost:8501
+#   docker compose down            # stop it (the volumes keep the index and the models)
+#
+# Containers reach each other by service name ("http://qdrant:6333"). `ports` also publishes one to
+# this computer; 127.0.0.1 keeps it off the network. Stop a local MCP server or app first (same ports).
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.17.1       # same version as qdrant-client in requirements.txt
+    ports: ["127.0.0.1:6333:6333"]     # dashboard: http://localhost:6333/dashboard
+    volumes: ["qdrant-data:/qdrant/storage"]
+    healthcheck:                       # the image has no curl: check that the port accepts connections
+      test: ["CMD", "bash", "-c", ": > /dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      retries: 12
+
+  index:
+    build: .
+    image: shopping-assistant
+    command: ["python", "-m", "scripts.build_index"]
+    environment:
+      QDRANT_URL: http://qdrant:6333
+    volumes:
+      - ./data:/app/data:ro            # the parquet and embeddings from notebook Sections 1-2
+      - assistant-models:/models
+    healthcheck: {disable: true}
+    depends_on:
+      qdrant: {condition: service_healthy}
+
+  mcp:
+    build: .
+    image: shopping-assistant
+    command: ["python", "mcp_server.py"]
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      MCP_HOST: 0.0.0.0                # listen on the container's network, not only inside it
+      MCP_ALLOWED_HOSTS: "mcp:*"       # accept requests addressed to this service's name
+    ports: ["127.0.0.1:8000:8000"]     # so Claude Code (.mcp.json) can still use it
+    volumes: ["assistant-models:/models"]
+    healthcheck:                       # answers only once the models are loaded
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 300s               # the first start downloads the models
+    depends_on:
+      index: {condition: service_completed_successfully}
+
+  app:
+    build: .
+    image: shopping-assistant
+    environment:
+      MCP_HOST: mcp
+    ports: ["127.0.0.1:${APP_PORT:-8501}:8501"]   # APP_PORT=8502 docker compose up, if 8501 is taken
+    volumes:
+      - ./.env:/app/.env:ro            # only the app calls Mistral, so only it gets the keys
+      - ./data/images:/app/data/images:ro
+      - ./data/voices:/app/data/voices
+      - assistant-models:/models
+    depends_on:
+      mcp: {condition: service_healthy}
+
+volumes:
+  qdrant-data:
+  assistant-models:
+    # Shared with the single-container `docker run` in Dockerfile. If that created it first, Compose
+    # warns that it didn't create this volume; that's harmless.
+    name: assistant-models
