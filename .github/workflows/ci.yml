@@ -29,7 +29,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install ruff
+      # Pinned: an unpinned `pip install ruff` picks up each new release (and its new rules),
+      # so CI could start failing without any change to this repo.
+      - run: pip install ruff==0.17.8
       # Settings live in pyproject.toml. --output-format=github turns errors into
       # annotations on the PR's "Files changed" tab, next to the offending line.
       - run: ruff check --output-format=github .
