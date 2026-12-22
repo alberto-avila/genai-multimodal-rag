@@ -1,0 +1,16 @@
+# Tool settings only (this project isn't packaged). Used locally and by .github/workflows/ci.yml.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]      # keeps pytest away from test_mcp_client.py, which needs a running MCP server
+pythonpath = ["."]         # so tests can `import src...` from the project root
+addopts = "-ra"            # short summary of skipped / failed tests at the end
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+extend-exclude = ["*.ipynb"]   # notebook cells use IPython magics (%autoreload) that ruff can't parse
+
+[tool.ruff.lint]
+# Defaults (pyflakes F + pycodestyle E4/E7/E9): syntax errors, undefined names, unused imports...
+# The compact style of this code base uses `a; b` and named lambdas on purpose.
+ignore = ["E702", "E731"]

@@ -103,7 +103,7 @@ class MCPCatalog:
                         self._session = session
                         ready.set_result(True)
                         await self._stop.wait()
-            except BaseException as e:   # noqa: BLE001: report connection failures to the caller
+            except BaseException as e:   # report connection failures to the caller  # noqa: BLE001
                 if not ready.done():
                     ready.set_exception(e)
             finally:
